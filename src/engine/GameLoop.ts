@@ -83,8 +83,9 @@ export class GameLoop {
     if (!this.paused) {
       if (this.hitstopTimer > 0) {
         this.hitstopTimer = Math.max(0, this.hitstopTimer - frameDt);
+        this.accumulator = 0;
       } else {
-        this.accumulator += frameDt;
+        this.accumulator = Math.min(this.accumulator + frameDt, GameLoop.FIXED_DT * 3);
         while (this.accumulator >= GameLoop.FIXED_DT) {
           const rawDt = GameLoop.FIXED_DT;
           let timeScale = 1.0;

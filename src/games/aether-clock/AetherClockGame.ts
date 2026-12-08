@@ -1,4 +1,3 @@
-import { audio } from '../../engine/AudioSynth';
 import { drawCitadelBackdrop, type ClockGear } from '../../engine/BackgroundRenderer';
 import { Camera } from '../../engine/Camera';
 import { GameLoop } from '../../engine/GameLoop';
@@ -69,6 +68,9 @@ interface Bullet {
 
 export const AETHER_CLOCK_META: GameMetadata = {
   id: 'aether-clock',
+  pageUrl: './aether-clock.html',
+  loadingImage: './assets/loading-aether-clock.png',
+  loadingTip: 'Tip: Fire your Flintlock downward mid-air to rocket across high ledges, and strike foes with your Rapier to siphon +1 Shell instantly.',
   title: 'Aether-Clock Citadel',
   subtitle: '120-Second Time-Loop Metroidvania',
   genre: 'Metroidvania',
@@ -85,7 +87,6 @@ export const AETHER_CLOCK_META: GameMetadata = {
     { keys: 'Left Click / Right Click', action: 'Flintlock Recoil-Shot & Rapier Shell-Siphon' },
     { keys: 'Shift / R', action: 'Air-Dash / Phase-Shift & Manual Time Rewind' },
   ],
-  platforms: ['Web', 'Windows', 'Android'],
 };
 
 export class AetherClockGame implements IGameInstance {
@@ -118,6 +119,16 @@ export class AetherClockGame implements IGameInstance {
   private over = false;
   private started = false;
   private gateWarnCd = 0;
+  private lastWingName = '';
+  private hudEls: {
+    hp: HTMLElement | null;
+    ammo: HTMLElement | null;
+    timer: HTMLElement | null;
+    wing: HTMLElement | null;
+    miniCanvas: HTMLCanvasElement | null;
+    miniCtx: CanvasRenderingContext2D | null;
+    miniCard: HTMLElement | null;
+  } = { hp: null, ammo: null, timer: null, wing: null, miniCanvas: null, miniCtx: null, miniCard: null };
 
   private player = {
     x: 0,
@@ -213,6 +224,19 @@ export class AetherClockGame implements IGameInstance {
       <button id="ac-t-dash" class="touch-btn" style="bottom:18px;right:78px;border-color:#38bdf8;">DASH</button>
       <button id="ac-t-jump" class="touch-btn" style="bottom:18px;right:12px;border-color:#34d399;">JUMP</button>
     `;
+
+    const miniCanvas = this.gctx.hudRoot.querySelector<HTMLCanvasElement>('#ac-minimap');
+    const miniCard = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-minimap-card');
+    if (miniCard) miniCard.style.bottom = isMobilePlatform() ? '146px' : '14px';
+    this.hudEls = {
+      hp: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-hp'),
+      ammo: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-ammo'),
+      timer: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-timer'),
+      wing: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-wing'),
+      miniCanvas,
+      miniCtx: miniCanvas ? miniCanvas.getContext('2d') : null,
+      miniCard,
+    };
   }
 
   private setupInputs(): void {
@@ -487,7 +511,6 @@ export class AetherClockGame implements IGameInstance {
     `;
     modal.style.display = 'flex';
     modal.querySelector('#ac-go-btn')?.addEventListener('click', () => {
-      audio.playLaunch();
       modal.style.display = 'none';
       if (mode === 'VICTORY') {
         this.progression = { loopCount: 1, seals: { dash: false, wall: false, phase: false, kronos: false } };
@@ -510,7 +533,6 @@ export class AetherClockGame implements IGameInstance {
     }
     p.shells--;
     p.reloadTimer = 1.02;
-    audio.playFlintlock();
 
     const speed = 990;
     this.bullets.push({
@@ -544,7 +566,6 @@ export class AetherClockGame implements IGameInstance {
     p.slashTimer = 0.16;
     p.slashCd = 0.34;
     p.vx += p.facing * 220;
-    audio.playRapier();
 
     const hx = p.x + p.facing * 44;
     for (let i = this.world.enemies.length - 1; i >= 0; i--) {
@@ -571,7 +592,6 @@ export class AetherClockGame implements IGameInstance {
     if (this.progression.seals.phase) p.phaseTimer = 0.3;
     p.vx = p.facing * 750;
     p.vy = 0;
-    audio.playDash();
 
     const col = this.progression.seals.phase ? '#c084fc' : '#38bdf8';
     this.fx.spawnBurst(p.x, p.y, col, 16, 210);
@@ -581,13 +601,11 @@ export class AetherClockGame implements IGameInstance {
     if (this.over) return;
     this.over = true;
     this.progression.loopCount++;
-    audio.playDefeat();
     this.showModal(reason === 'TIME' ? 'COLLAPSE_TIME' : 'COLLAPSE_HP');
   }
 
   private triggerVictory(): void {
     this.over = true;
-    audio.playVictory();
     this.gctx.recordRunResult(true, `${this.progression.loopCount} loop(s)`, this.progression.loopCount, true);
     this.showModal('VICTORY');
   }
@@ -596,10 +614,9 @@ export class AetherClockGame implements IGameInstance {
     if (!this.started || this.over) return;
 
     this.timeLeft = Math.max(0, this.timeLeft - dt);
-    const timerEl = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-timer');
-    if (timerEl) {
-      timerEl.textContent = `${this.timeLeft.toFixed(1)}s`;
-      timerEl.style.color = this.timeLeft <= 20 ? '#fb7185' : '#fef3c7';
+    if (this.hudEls.timer) {
+      this.hudEls.timer.textContent = `${this.timeLeft.toFixed(1)}s`;
+      this.hudEls.timer.style.color = this.timeLeft <= 20 ? '#fb7185' : '#fef3c7';
     }
     if (this.timeLeft <= 0) {
       this.triggerLoopCollapse('TIME');
@@ -649,14 +666,12 @@ export class AetherClockGame implements IGameInstance {
         p.onGround = false;
         p.coyoteTimer = 0;
         p.jumpBuffer = 0;
-        audio.playJump();
         this.fx.spawnBurst(p.x, p.y + p.h / 2, '#cbd5e1', 7, 115);
       } else if (p.onWall !== 0 && this.progression.seals.wall) {
         p.vy = -525;
         p.vx = -p.onWall * 385;
         p.facing = -p.onWall;
         p.jumpBuffer = 0;
-        audio.playJump();
         this.fx.spawnBurst(p.x + p.onWall * 12, p.y, '#34d399', 10, 155);
       }
     }
@@ -667,7 +682,6 @@ export class AetherClockGame implements IGameInstance {
     }
     if (colResult.hitLockedPhaseGate && !this.progression.seals.phase && this.gateWarnCd <= 0) {
       this.gateWarnCd = 0.85;
-      audio.playShieldClang();
       this.fx.spawnText(p.x, p.y - 36, 'LOCKED: NEED CRYPT PHASE-SEAL', '#c084fc');
     }
 
@@ -707,8 +721,6 @@ export class AetherClockGame implements IGameInstance {
         this.world.seals.splice(i, 1);
         this.updateSealBadges();
         this.camera.addShake(12);
-        this.loop.triggerHitstop(0.04);
-        audio.playPickup();
         this.fx.spawnRing(s.x, s.y, 110, s.color, 0.45, 5);
         this.fx.spawnBurst(s.x, s.y, s.color, 30, 270);
         this.fx.spawnText(s.x, s.y - 38, `UNLOCKED: ${s.name}!`, s.color, 1.15);
@@ -797,7 +809,6 @@ export class AetherClockGame implements IGameInstance {
 
           if (e.type === 'sentinel') {
             // Clockwork Sentinel Lunging Halberd Cleave
-            audio.playRapier();
             const lungeX = Math.max(e.minX, Math.min(e.maxX, e.x + e.facing * 24));
             e.x = lungeX;
             this.fx.spawnDirectionalSparks(
@@ -811,7 +822,6 @@ export class AetherClockGame implements IGameInstance {
             );
           } else {
             // Foundry Automaton Molten Furnace Slam + Ember Orb
-            audio.playExplosion();
             this.camera.addShake(6);
             this.fx.spawnRing(e.x + e.facing * 18, e.y + 12, 72, '#f97316', 0.32, 4);
             this.fx.spawnBurst(e.x + e.facing * 18, e.y + 6, '#fb923c', 14, 190);
@@ -915,10 +925,8 @@ export class AetherClockGame implements IGameInstance {
     }
 
     this.fx.update(dt);
-    const hpEl = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-hp');
-    const ammoEl = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-ammo');
-    if (hpEl) hpEl.style.width = `${Math.max(0, (p.hp / p.maxHp) * 100)}%`;
-    if (ammoEl) ammoEl.style.width = `${(p.shells / p.maxShells) * 100}%`;
+    if (this.hudEls.hp) this.hudEls.hp.style.width = `${Math.max(0, (p.hp / p.maxHp) * 100)}%`;
+    if (this.hudEls.ammo) this.hudEls.ammo.style.width = `${(p.shells / p.maxShells) * 100}%`;
   }
 
   private damageEnemy(e: CitadelEnemy, idx: number, dmg: number): void {
@@ -927,14 +935,11 @@ export class AetherClockGame implements IGameInstance {
     e.alerted = true;
     e.loseSightTimer = 3.0;
     if (e.aiState === 'PATROL') e.aiState = 'CHASE';
-    audio.playHit();
     this.fx.spawnText(e.x, e.y - 26, `-${dmg}`, '#fbbf24');
     this.fx.spawnBurst(e.x, e.y, '#f97316', 10, 165);
     if (e.hp <= 0) {
       this.world.enemies.splice(idx, 1);
       this.camera.addShake(9);
-      this.loop.triggerHitstop(0.032);
-      audio.playExplosion();
       this.fx.spawnRing(e.x, e.y, 58, '#fde047', 0.3, 4);
       this.fx.spawnBurst(e.x, e.y, '#fde047', 22, 240);
     }
@@ -944,20 +949,27 @@ export class AetherClockGame implements IGameInstance {
     this.player.hp = Math.max(0, this.player.hp - dmg);
     this.player.invuln = 0.85;
     this.camera.addShake(11);
-    audio.playPlayerHurt();
     this.fx.spawnBurst(this.player.x, this.player.y, '#ef4444', 14, 180);
     if (this.player.hp <= 0) this.triggerLoopCollapse('HP');
   }
 
   private updateWingBanner(): void {
-    const el = this.gctx.hudRoot.querySelector('#ac-wing');
-    if (!el) return;
+    if (!this.hudEls.wing) return;
     const { x, y } = this.player;
-    if (y < -300) el.textContent = 'ASTRAL OBSERVATORY — APEX SANCTUM';
-    else if (y > 220) el.textContent = 'SUNKEN CRYPT — DEPTHS';
-    else if (x > 420) el.textContent = 'THE FOUNDRY — EAST WING';
-    else if (x < -420) el.textContent = 'THE BELFRY — WEST TOWER';
-    else el.textContent = 'GRAND NAVE — CENTRAL SANCTUM';
+    const next =
+      y < -300
+        ? 'ASTRAL OBSERVATORY — APEX SANCTUM'
+        : y > 220
+        ? 'SUNKEN CRYPT — DEPTHS'
+        : x > 420
+        ? 'THE FOUNDRY — EAST WING'
+        : x < -420
+        ? 'THE BELFRY — WEST TOWER'
+        : 'GRAND NAVE — CENTRAL SANCTUM';
+    if (next !== this.lastWingName) {
+      this.lastWingName = next;
+      this.hudEls.wing.textContent = next;
+    }
   }
 
   private render(nowSec: number): void {
@@ -1041,13 +1053,17 @@ export class AetherClockGame implements IGameInstance {
       }
     }
 
-    // 4. Elemental Seals
+    // 4. Elemental Seals (zero-blur glow halo)
     for (const s of this.world.seals) {
       const bob = Math.sin(nowSec * 3.5) * 6;
       ctx.save();
       ctx.translate(s.x, s.y + bob);
-      ctx.shadowColor = s.color;
-      ctx.shadowBlur = 18;
+      ctx.fillStyle = s.color;
+      ctx.globalAlpha = 0.22;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
       ctx.strokeStyle = s.color;
       ctx.lineWidth = 3;
       ctx.rotate(nowSec * 0.8);
@@ -1082,21 +1098,24 @@ export class AetherClockGame implements IGameInstance {
       this.player
     );
 
-    // 7. Musket Slugs & Automaton Molten Ember Orbs
+    // 7. Musket Slugs & Automaton Molten Ember Orbs (zero-blur halos)
     for (const b of this.bullets) {
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.32)';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 10, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = '#fef08a';
-      ctx.shadowColor = '#f59e0b';
-      ctx.shadowBlur = 10;
       ctx.beginPath();
       ctx.arc(b.x, b.y, 5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.shadowBlur = 0;
     }
 
     for (const orb of this.enemyOrbs) {
+      ctx.fillStyle = 'rgba(234, 88, 12, 0.32)';
+      ctx.beginPath();
+      ctx.arc(orb.x, orb.y, orb.r * 1.9, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = '#fb923c';
-      ctx.shadowColor = '#ea580c';
-      ctx.shadowBlur = 12;
       ctx.beginPath();
       ctx.arc(orb.x, orb.y, orb.r, 0, Math.PI * 2);
       ctx.fill();
@@ -1104,7 +1123,6 @@ export class AetherClockGame implements IGameInstance {
       ctx.beginPath();
       ctx.arc(orb.x, orb.y, orb.r * 0.48, 0, Math.PI * 2);
       ctx.fill();
-      ctx.shadowBlur = 0;
     }
 
     this.fx.render(ctx);
@@ -1114,12 +1132,9 @@ export class AetherClockGame implements IGameInstance {
   }
 
   private renderMinimap(): void {
-    const mini = this.gctx.hudRoot.querySelector<HTMLCanvasElement>('#ac-minimap');
-    const card = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-minimap-card');
-    if (card) card.style.bottom = isMobilePlatform() ? '146px' : '14px';
-    if (!mini) return;
-    const mctx = mini.getContext('2d');
-    if (!mctx) return;
+    const mini = this.hudEls.miniCanvas;
+    const mctx = this.hudEls.miniCtx;
+    if (!mini || !mctx) return;
 
     const mw = mini.width;
     const mh = mini.height;

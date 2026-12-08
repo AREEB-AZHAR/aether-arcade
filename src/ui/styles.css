@@ -125,8 +125,7 @@ html, body, #app {
 }
 
 .btn-glass {
-  background: rgba(18, 25, 48, 0.78);
-  backdrop-filter: blur(10px);
+  background: rgba(16, 22, 42, 0.9);
   color: var(--text-main);
   border-color: rgba(148, 163, 184, 0.3);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 8px 22px rgba(0, 0, 0, 0.35);
@@ -652,12 +651,11 @@ html, body, #app {
 }
 
 .hud-panel {
-  background: rgba(11, 16, 30, 0.84);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(10, 15, 28, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.3);
   border-radius: 14px;
   padding: 9px 13px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
   pointer-events: auto;
 }
 
@@ -894,4 +892,132 @@ html, body, #app {
   .hub-topbar { padding: 12px 14px; }
   .brand-title { font-size: 15px; }
   .hud-top-row { flex-direction: column; gap: 6px; right: 150px; }
+}
+
+/* ============================================================================
+   DEDICATED GAME LOADING SCREEN (FULL-BLEED GAMEPLAY ARTWORK)
+   ============================================================================ */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: #060912;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: clamp(24px, 5vw, 56px);
+  opacity: 1;
+  transition: opacity 0.34s ease;
+}
+
+.loading-screen.fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.loading-backdrop {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.loading-bg-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: brightness(0.68) saturate(1.12);
+  transform: scale(1.03);
+  animation: loadingPanZoom 4s ease-out forwards;
+}
+
+@keyframes loadingPanZoom {
+  from { transform: scale(1.02); }
+  to { transform: scale(1.1); }
+}
+
+.loading-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 38%, rgba(6, 9, 18, 0.18), rgba(6, 9, 18, 0.82) 85%),
+    linear-gradient(180deg, rgba(6, 9, 18, 0.35) 0%, rgba(6, 9, 18, 0.55) 55%, rgba(6, 9, 18, 0.96) 100%);
+}
+
+.loading-foreground {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 680px;
+  text-align: center;
+}
+
+.loading-badge {
+  display: inline-block;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(8, 12, 24, 0.84);
+  border: 1px solid var(--load-accent, #fbbf24);
+  color: var(--load-accent, #fbbf24);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-bottom: 12px;
+}
+
+.loading-title {
+  font-family: 'Cinzel', serif;
+  font-size: clamp(26px, 5vw, 44px);
+  font-weight: 900;
+  margin: 0 0 6px;
+  color: #fef3c7;
+  text-shadow: 0 6px 24px rgba(0, 0, 0, 0.8);
+}
+
+.loading-hero {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--load-accent, #38bdf8);
+  margin-bottom: 24px;
+  letter-spacing: 0.04em;
+}
+
+.loading-progress-wrap {
+  width: 100%;
+  margin-bottom: 14px;
+}
+
+.loading-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+  margin-bottom: 7px;
+}
+
+.loading-bar-track {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  overflow: hidden;
+}
+
+.loading-bar-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--load-accent, #fbbf24), #fef08a);
+  transition: width 0.08s linear;
+}
+
+.loading-tip {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
 }

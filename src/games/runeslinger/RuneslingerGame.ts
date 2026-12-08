@@ -1,4 +1,3 @@
-import { audio } from '../../engine/AudioSynth';
 import { drawArchipelagoBackdrop, type StarMote } from '../../engine/BackgroundRenderer';
 import { Camera } from '../../engine/Camera';
 import { GameLoop } from '../../engine/GameLoop';
@@ -101,6 +100,9 @@ interface Projectile {
 
 export const RUNESLINGER_META: GameMetadata = {
   id: 'runeslinger',
+  pageUrl: './runeslinger.html',
+  loadingImage: './assets/loading-runeslinger.png',
+  loadingTip: 'Tip: Press 1, 2, or 3 mid-fight to trigger Chrono-Forge slow-motion and match elemental weaknesses for 2x damage.',
   title: 'Runeslinger: Shattered Isles',
   subtitle: 'Procedural Spell-Forging Bullet-Hell RPG',
   genre: 'Action RPG',
@@ -117,7 +119,6 @@ export const RUNESLINGER_META: GameMetadata = {
     { keys: 'Space', action: 'Aether Dash with invulnerability frames' },
     { keys: '1 • 2 • 3', action: 'Swap Core, Form & Catalyst (25% Slow-Mo)' },
   ],
-  platforms: ['Web', 'Windows', 'Android'],
 };
 
 export class RuneslingerGame implements IGameInstance {
@@ -131,6 +132,7 @@ export class RuneslingerGame implements IGameInstance {
 
   private equipped = { core: 0, form: 0, catalyst: 0 };
   private world!: { islands: Island[]; bridges: Bridge[] };
+  private cachedObelisks: Circle[] = [];
   private stars: StarMote[] = [];
   private enemies: Enemy[] = [];
   private projectiles: Projectile[] = [];
@@ -138,6 +140,13 @@ export class RuneslingerGame implements IGameInstance {
   private over = false;
   private started = false;
   private runElapsed = 0;
+  private hudEls: {
+    hp: HTMLElement | null;
+    mana: HTMLElement | null;
+    dash: HTMLElement | null;
+    slowmo: HTMLElement | null;
+  } = { hp: null, mana: null, dash: null, slowmo: null };
+  private lastSlowMoVisible = false;
 
   private player = {
     x: 0,
@@ -238,6 +247,12 @@ export class RuneslingerGame implements IGameInstance {
     this.gctx.hudRoot.querySelector('#rs-slot-core')?.addEventListener('click', () => this.cycleRune('core'));
     this.gctx.hudRoot.querySelector('#rs-slot-form')?.addEventListener('click', () => this.cycleRune('form'));
     this.gctx.hudRoot.querySelector('#rs-slot-cat')?.addEventListener('click', () => this.cycleRune('catalyst'));
+    this.hudEls = {
+      hp: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-hp'),
+      mana: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-mana'),
+      dash: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-dash'),
+      slowmo: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-slowmo'),
+    };
   }
 
   private setupInputs(): void {
@@ -290,7 +305,6 @@ export class RuneslingerGame implements IGameInstance {
     `;
     modal.style.display = 'flex';
     modal.querySelector('#rs-start-btn')?.addEventListener('click', () => {
-      audio.playLaunch();
       modal.style.display = 'none';
       this.restart();
     });
@@ -419,6 +433,7 @@ export class RuneslingerGame implements IGameInstance {
     }
 
     this.world = { islands, bridges };
+    this.cachedObelisks = islands.flatMap((isl) => isl.obelisks);
 
     const starPalette = ['#bae6fd', '#fde68a', '#f5d0fe', '#ffffff'];
     this.stars = Array.from({ length: 140 }, (_, i) => ({
@@ -564,7 +579,6 @@ export class RuneslingerGame implements IGameInstance {
         : RUNE_CATALOG.catalysts.length;
     this.equipped[slot] = (this.equipped[slot] + 1) % len;
     this.loop.triggerSlowMo(1.1, 0.25);
-    audio.playUiClick();
     this.updateWandHud();
     this.fx.spawnRing(this.player.x, this.player.y, 64, '#38bdf8', 0.3, 3);
     this.fx.spawnText(this.player.x, this.player.y - 34, 'CHRONO-FORGE!', '#38bdf8', 1.05);
@@ -628,7 +642,6 @@ export class RuneslingerGame implements IGameInstance {
     this.player.dashTime = 0.16;
     this.player.invuln = 0.28;
     this.player.dashCd = 1.12;
-    audio.playDash();
     this.fx.spawnBurst(this.player.x, this.player.y, '#34d399', 14, 180);
   }
 
@@ -642,7 +655,6 @@ export class RuneslingerGame implements IGameInstance {
 
     p.mana -= manaCost;
     p.fireCd = form.cooldown;
-    audio.playSpell(core.element);
 
     const baseA = Math.atan2(p.aimY, p.aimX);
     for (let i = 0; i < form.count; i++) {
@@ -682,18 +694,15 @@ export class RuneslingerGame implements IGameInstance {
     return false;
   }
 
-  private allObelisks(): Circle[] {
-    const out: Circle[] = [];
-    for (const isl of this.world.islands) out.push(...isl.obelisks);
-    return out;
-  }
-
   private step(dt: number, rawDt: number): void {
     if (!this.started || this.over) return;
     this.runElapsed += rawDt;
 
-    const slowBadge = this.gctx.hudRoot.querySelector<HTMLElement>('#rs-slowmo');
-    if (slowBadge) slowBadge.style.opacity = this.loop.isSlowMoActive() ? '1' : '0';
+    const slowActive = this.loop.isSlowMoActive();
+    if (slowActive !== this.lastSlowMoVisible) {
+      this.lastSlowMoVisible = slowActive;
+      if (this.hudEls.slowmo) this.hudEls.slowmo.style.opacity = slowActive ? '1' : '0';
+    }
 
     const p = this.player;
     p.fireCd = Math.max(0, p.fireCd - dt);
@@ -717,7 +726,7 @@ export class RuneslingerGame implements IGameInstance {
     if (this.isWalkable(p.x, ny)) p.y = ny;
     else p.vy = 0;
 
-    const obelisks = this.allObelisks();
+    const obelisks = this.cachedObelisks;
     resolveCircleObstacles(p, obelisks);
 
     if (this.input.touch.aiming) {
@@ -842,7 +851,6 @@ export class RuneslingerGame implements IGameInstance {
             pr.vy -= 2 * dot * ny;
             pr.x = ob.x + nx * (ob.r + pr.radius + 2);
             pr.y = ob.y + ny * (ob.r + pr.radius + 2);
-            audio.playShieldClang();
             this.fx.spawnBurst(pr.x, pr.y, '#e2e8f0', 6, 100);
           } else {
             hitWall = true;
@@ -961,7 +969,6 @@ export class RuneslingerGame implements IGameInstance {
       while (diff < -Math.PI) diff += Math.PI * 2;
       if (Math.abs(diff) < 1.05) {
         shieldMult = 0.25;
-        audio.playShieldClang();
         this.fx.spawnText(e.x, e.y - 26, 'SHIELDED!', '#94a3b8');
       }
     }
@@ -975,7 +982,6 @@ export class RuneslingerGame implements IGameInstance {
     e.hitFlash = 0.12;
     e.alerted = true;
     if (pr.element === 'FROST') e.chillTimer = 2.5;
-    audio.playHit();
 
     const color = elMult > 1 ? '#fbbf24' : elMult < 1 ? '#94a3b8' : '#ffffff';
     this.fx.spawnText(e.x + (Math.random() * 14 - 7), e.y - 22, elMult > 1 ? `${finalDmg}!` : `${finalDmg}`, color, elMult > 1 ? 1.15 : 1);
@@ -986,8 +992,6 @@ export class RuneslingerGame implements IGameInstance {
       const isMajor = e.type === 'WARDEN' || e.type === 'BOSS';
       this.camera.addShake(isMajor ? 15 : 5);
       if (isMajor) {
-        this.loop.triggerHitstop(0.038);
-        audio.playExplosion();
         this.fx.spawnRing(e.x, e.y, 130, ELEMENTS[e.element].color, 0.45, 5);
       }
       this.fx.spawnBurst(e.x, e.y, ELEMENTS[e.element].color, 26, 260);
@@ -996,7 +1000,6 @@ export class RuneslingerGame implements IGameInstance {
       if (e.type === 'WARDEN') {
         this.shrinesDestroyed++;
         this.world.islands[e.islandId].cleared = true;
-        audio.playPickup();
         this.fx.spawnText(e.x, e.y - 38, 'SHRINE SHATTERED!', '#fbbf24', 1.2);
         if (this.shrinesDestroyed >= 3) {
           const bossBridge = this.world.bridges.find((b) => b.isBossBridge);
@@ -1013,26 +1016,20 @@ export class RuneslingerGame implements IGameInstance {
     this.player.hp = Math.max(0, this.player.hp - dmg);
     this.player.invuln = 0.65;
     this.camera.addShake(11);
-    audio.playPlayerHurt();
     this.fx.spawnBurst(this.player.x, this.player.y, '#ef4444', 14, 180);
     if (this.player.hp <= 0) this.endRun(false);
   }
 
   private endRun(won: boolean): void {
     this.over = true;
-    if (won) audio.playVictory();
-    else audio.playDefeat();
     this.gctx.recordRunResult(won, won ? `${this.runElapsed.toFixed(1)}s` : undefined, this.runElapsed, true);
     this.showIntroModal({ won });
   }
 
   private syncBars(): void {
-    const hp = this.gctx.hudRoot.querySelector<HTMLElement>('#rs-hp');
-    const mana = this.gctx.hudRoot.querySelector<HTMLElement>('#rs-mana');
-    const dash = this.gctx.hudRoot.querySelector<HTMLElement>('#rs-dash');
-    if (hp) hp.style.width = `${Math.max(0, (this.player.hp / this.player.maxHp) * 100)}%`;
-    if (mana) mana.style.width = `${(this.player.mana / this.player.maxMana) * 100}%`;
-    if (dash) dash.style.width = `${Math.max(0, (1 - this.player.dashCd / 1.12) * 100)}%`;
+    if (this.hudEls.hp) this.hudEls.hp.style.width = `${Math.max(0, (this.player.hp / this.player.maxHp) * 100)}%`;
+    if (this.hudEls.mana) this.hudEls.mana.style.width = `${(this.player.mana / this.player.maxMana) * 100}%`;
+    if (this.hudEls.dash) this.hudEls.dash.style.width = `${Math.max(0, (1 - this.player.dashCd / 1.12) * 100)}%`;
   }
 
   private render(nowSec: number): void {
@@ -1132,16 +1129,19 @@ export class RuneslingerGame implements IGameInstance {
       moveSpeed: Math.hypot(this.player.vx, this.player.vy),
     });
 
-    // 5. Projectiles
+    // 5. Projectiles (zero-blur layered glow halos for smooth 60 FPS casting!)
     for (const pr of this.projectiles) {
       const el = ELEMENTS[pr.element];
+      ctx.fillStyle = pr.fromPlayer ? el.color : '#f43f5e';
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.arc(pr.x, pr.y, pr.radius * 1.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
       ctx.fillStyle = pr.fromPlayer ? el.glow : '#fb7185';
-      ctx.shadowColor = pr.fromPlayer ? el.color : '#f43f5e';
-      ctx.shadowBlur = 12;
       ctx.beginPath();
       ctx.arc(pr.x, pr.y, pr.radius, 0, Math.PI * 2);
       ctx.fill();
-      ctx.shadowBlur = 0;
     }
 
     // 6. Pooled Particles, Shockwaves & Damage Numbers

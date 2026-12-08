@@ -95,12 +95,14 @@ function drawRuneslingerPreview(ctx: CanvasRenderingContext2D, w: number, h: num
     const by = 108 - p * 34 + Math.sin(p * Math.PI) * (i - 1) * 18;
     const col = i === 0 ? '#f97316' : i === 1 ? '#38bdf8' : '#d946ef';
     ctx.fillStyle = col;
-    ctx.shadowColor = col;
-    ctx.shadowBlur = 10;
+    ctx.globalAlpha = 0.28;
+    ctx.beginPath();
+    ctx.arc(bx, by, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
     ctx.beginPath();
     ctx.arc(bx, by, 4.5, 0, Math.PI * 2);
     ctx.fill();
-    ctx.shadowBlur = 0;
   }
 
   // Hero Vaelen
@@ -148,8 +150,9 @@ function drawAetherClockPreview(ctx: CanvasRenderingContext2D, w: number, h: num
   ctx.save();
   ctx.translate(232, 62 + bob);
   ctx.rotate(t);
-  ctx.shadowColor = '#fbbf24';
-  ctx.shadowBlur = 14;
+  ctx.strokeStyle = 'rgba(251, 191, 36, 0.3)';
+  ctx.lineWidth = 7;
+  ctx.strokeRect(-10, -10, 20, 20);
   ctx.strokeStyle = '#fbbf24';
   ctx.lineWidth = 2.5;
   ctx.strokeRect(-10, -10, 20, 20);
@@ -225,8 +228,6 @@ function drawChronoSiegePreview(ctx: CanvasRenderingContext2D, w: number, h: num
   ctx.translate(bx, by);
   ctx.rotate(recalling ? Math.PI - 0.17 : -0.17);
   ctx.fillStyle = recalling ? '#fbbf24' : '#6ee7b7';
-  ctx.shadowColor = recalling ? '#f59e0b' : '#10b981';
-  ctx.shadowBlur = 10;
   ctx.beginPath();
   ctx.moveTo(12, 0);
   ctx.lineTo(-9, -6);

@@ -50,6 +50,7 @@ class EnemyTilesetManager {
   private flashSheet: HTMLCanvasElement | null = null;
   private chillSheet: HTMLCanvasElement | null = null;
   private ready = false;
+  private readyResolvers: Array<() => void> = [];
 
   constructor() {
     if (typeof window !== 'undefined' && typeof Image !== 'undefined') {
@@ -65,8 +66,21 @@ class EnemyTilesetManager {
       this.flashSheet = this.bakeTintedSheet(img, '#ffffff', 1.0, 'source-in');
       this.chillSheet = this.bakeTintedSheet(img, '#7dd3fc', 0.55, 'source-atop');
       this.ready = true;
+      for (const resolve of this.readyResolvers) resolve();
+      this.readyResolvers.length = 0;
+    };
+    img.onerror = () => {
+      for (const resolve of this.readyResolvers) resolve();
+      this.readyResolvers.length = 0;
     };
     img.src = url;
+  }
+
+  public whenReady(): Promise<void> {
+    if (this.ready) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.readyResolvers.push(resolve);
+    });
   }
 
   public isReady(): boolean {

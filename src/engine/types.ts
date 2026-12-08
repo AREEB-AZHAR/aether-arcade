@@ -29,6 +29,9 @@ export interface GameControlHint {
 
 export interface GameMetadata {
   id: string;
+  pageUrl: string;
+  loadingImage: string;
+  loadingTip: string;
   title: string;
   subtitle: string;
   genre: string;
@@ -39,7 +42,6 @@ export interface GameMetadata {
   description: string;
   highlights: string[];
   controls: GameControlHint[];
-  platforms: ('Web' | 'Windows' | 'Android')[];
 }
 
 export interface GameSaveRecord {
@@ -56,7 +58,6 @@ export interface GameContext {
   hudRoot: HTMLElement;
   touchRoot: HTMLElement;
   onExitToMenu: () => void;
-  onStatusChange?: (status: { paused: boolean }) => void;
   recordRunResult: (won: boolean, bestLabel?: string, numericValue?: number, lowerIsBetter?: boolean) => void;
 }
 

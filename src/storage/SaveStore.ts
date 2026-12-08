@@ -3,13 +3,11 @@ import type { GameSaveRecord } from '../engine/types';
 const STORAGE_KEY = 'aether_arcade_save_v1';
 
 interface PlatformSaveData {
-  muted: boolean;
   lastGameId?: string;
   records: Record<string, GameSaveRecord>;
 }
 
 const DEFAULT_SAVE: PlatformSaveData = {
-  muted: false,
   records: {},
 };
 
@@ -26,7 +24,6 @@ class SaveStore {
       if (!raw) return { ...DEFAULT_SAVE, records: {} };
       const parsed = JSON.parse(raw) as Partial<PlatformSaveData>;
       return {
-        muted: !!parsed.muted,
         lastGameId: parsed.lastGameId,
         records: parsed.records ?? {},
       };
@@ -39,17 +36,8 @@ class SaveStore {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data));
     } catch {
-      // Ignore storage quota / private mode restrictions
+      // Ignore storage restrictions
     }
-  }
-
-  public isMuted(): boolean {
-    return this.data.muted;
-  }
-
-  public setMuted(muted: boolean): void {
-    this.data.muted = muted;
-    this.persist();
   }
 
   public getLastGameId(): string | undefined {

@@ -1,4 +1,3 @@
-import { audio } from '../engine/AudioSynth';
 import type { GameRegistryEntry, IGameInstance } from '../engine/types';
 import { saveStore } from '../storage/SaveStore';
 
@@ -7,8 +6,8 @@ export interface GameShellHandle {
 }
 
 /**
- * Unified In-Game Shell that hosts the active game canvas, HUD, touch layer,
- * pause overlay, sound toggle, restart, and clean Return-to-Menu navigation.
+ * Unified In-Game Shell hosting the active game canvas, HUD, touch layer,
+ * pause overlay, restart, and Return-to-Menu navigation (zero audio controls).
  */
 export function mountGameShell(
   root: HTMLElement,
@@ -25,9 +24,6 @@ export function mountGameShell(
       <div class="shell-touch-root" id="shell-touch-root"></div>
 
       <div class="shell-controls-bar">
-        <button class="btn btn-glass btn-sm icon-btn" id="shell-audio-btn" title="Toggle Audio">
-          ${audio.isMuted() ? '🔇' : '🔊'}
-        </button>
         <button class="btn btn-glass btn-sm" id="shell-pause-btn" title="Pause (Esc)">⏸ Pause</button>
         <button class="btn btn-glass btn-sm" id="shell-menu-btn" title="Return to Menu">✕ Menu</button>
       </div>
@@ -59,7 +55,6 @@ export function mountGameShell(
   const touchRoot = root.querySelector<HTMLElement>('#shell-touch-root')!;
   const pauseModal = root.querySelector<HTMLElement>('#shell-pause-modal')!;
   const pauseBtn = root.querySelector<HTMLButtonElement>('#shell-pause-btn')!;
-  const audioBtn = root.querySelector<HTMLButtonElement>('#shell-audio-btn')!;
 
   let instance: IGameInstance | null = null;
 
@@ -78,10 +73,7 @@ export function mountGameShell(
     ctx,
     hudRoot,
     touchRoot,
-    onExitToMenu: () => {
-      audio.playUiClick();
-      onExitToMenu();
-    },
+    onExitToMenu,
     recordRunResult: (won, bestLabel, numericValue, lowerIsBetter) => {
       saveStore.recordResult(m.id, won, bestLabel, numericValue, lowerIsBetter);
     },
@@ -102,43 +94,19 @@ export function mountGameShell(
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault();
-      audio.playUiClick();
       togglePause();
     }
   };
   window.addEventListener('keydown', onKeyDown);
 
-  audioBtn.addEventListener('click', () => {
-    const muted = audio.toggleMute();
-    saveStore.setMuted(muted);
-    audioBtn.textContent = muted ? '🔇' : '🔊';
-  });
-
-  pauseBtn.addEventListener('click', () => {
-    audio.playUiClick();
-    togglePause();
-  });
-
-  root.querySelector('#shell-menu-btn')?.addEventListener('click', () => {
-    audio.playUiClick();
-    onExitToMenu();
-  });
-
-  root.querySelector('#pause-resume-btn')?.addEventListener('click', () => {
-    audio.playUiClick();
-    togglePause(false);
-  });
-
+  pauseBtn.addEventListener('click', () => togglePause());
+  root.querySelector('#shell-menu-btn')?.addEventListener('click', () => onExitToMenu());
+  root.querySelector('#pause-resume-btn')?.addEventListener('click', () => togglePause(false));
   root.querySelector('#pause-restart-btn')?.addEventListener('click', () => {
-    audio.playLaunch();
     togglePause(false);
     instance?.restart();
   });
-
-  root.querySelector('#pause-exit-btn')?.addEventListener('click', () => {
-    audio.playUiClick();
-    onExitToMenu();
-  });
+  root.querySelector('#pause-exit-btn')?.addEventListener('click', () => onExitToMenu());
 
   return {
     destroy() {

@@ -158,29 +158,33 @@ export function drawVaelen(
   ctx.lineTo(25, 5);
   ctx.stroke();
 
-  ctx.shadowColor = coreColor;
-  ctx.shadowBlur = 14;
+  // Zero-blur translucent glow halo + crystal tip
   ctx.fillStyle = coreColor;
+  ctx.globalAlpha = 0.28;
+  ctx.beginPath();
+  ctx.arc(27, 5, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
   ctx.beginPath();
   ctx.moveTo(31, 4);
   ctx.lineTo(24, 1);
   ctx.lineTo(24, 9);
   ctx.closePath();
   ctx.fill();
-  ctx.shadowBlur = 0;
   ctx.restore();
 
-  // Orbiting Grimoire Orb
+  // Orbiting Grimoire Orb (layered glow halo, zero shadowBlur)
   const orbAngle = nowSec * 2.8;
   const ox = Math.cos(orbAngle) * 23;
   const oy = Math.sin(orbAngle) * 23;
+  ctx.fillStyle = 'rgba(251, 191, 36, 0.3)';
+  ctx.beginPath();
+  ctx.arc(ox, oy, 7.5, 0, Math.PI * 2);
+  ctx.fill();
   ctx.fillStyle = '#fef3c7';
-  ctx.shadowColor = '#fbbf24';
-  ctx.shadowBlur = 8;
   ctx.beginPath();
   ctx.arc(ox, oy, 3.6, 0, Math.PI * 2);
   ctx.fill();
-  ctx.shadowBlur = 0;
 
   ctx.restore();
 }
@@ -303,22 +307,22 @@ export function drawSeraphina(
   ctx.fillRect(24, -2.5, 3, 5);
   ctx.restore();
 
-  // Silver Rapier Cleave Arc
+  // Silver Rapier Cleave Arc (fast layered stroke glow, zero shadowBlur)
   if (opts.slashTimer > 0) {
     const progress = 1 - opts.slashTimer / 0.16;
+    const startA = facing > 0 ? -1.0 : Math.PI - 1.0;
+    const endA = facing > 0 ? 1.0 : Math.PI + 1.0;
     ctx.save();
-    ctx.strokeStyle = '#fef08a';
-    ctx.shadowColor = '#fbbf24';
-    ctx.shadowBlur = 14;
-    ctx.lineWidth = 6 * (1 - progress * 0.4);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
+    ctx.lineWidth = 14 * (1 - progress * 0.4);
     ctx.beginPath();
-    ctx.arc(
-      facing * 16,
-      0,
-      46,
-      facing > 0 ? -1.0 : Math.PI - 1.0,
-      facing > 0 ? 1.0 : Math.PI + 1.0
-    );
+    ctx.arc(facing * 16, 0, 46, startA, endA);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 5.5 * (1 - progress * 0.4);
+    ctx.beginPath();
+    ctx.arc(facing * 16, 0, 46, startA, endA);
     ctx.stroke();
     ctx.restore();
   }
@@ -465,16 +469,18 @@ export function drawRuneslingerEnemy(
   ctx.stroke();
   ctx.globalAlpha = 1;
 
-  // Aegis Frontal Energy Shield Arc
+  // Aegis Frontal Energy Shield Arc (fast layered glow)
   if (e.type === 'AEGIS') {
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.shadowColor = '#38bdf8';
-    ctx.shadowBlur = 10;
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 11;
     ctx.beginPath();
     ctx.arc(0, 0, e.radius + 11, e.facing - 1.05, e.facing + 1.05);
     ctx.stroke();
-    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, e.radius + 11, e.facing - 1.05, e.facing + 1.05);
+    ctx.stroke();
   }
   ctx.restore();
 
@@ -602,11 +608,15 @@ export function drawCitadelEnemy(
     ctx.save();
     ctx.translate(e.x + offsetX, e.y);
     if (isHeavy) {
-      // Foundry Automaton Molten Furnace Slam Shockwave
+      // Foundry Automaton Molten Furnace Slam Shockwave (zero shadowBlur)
+      ctx.strokeStyle = 'rgba(249, 115, 22, 0.32)';
+      ctx.lineWidth = 14 * (1 - prog * 0.5);
+      ctx.beginPath();
+      ctx.arc(dir * 18, 12, 22 + prog * 42, Math.PI, 0);
+      ctx.stroke();
+
       ctx.strokeStyle = '#fb923c';
-      ctx.shadowColor = '#f97316';
-      ctx.shadowBlur = 16;
-      ctx.lineWidth = 6 * (1 - prog * 0.5);
+      ctx.lineWidth = 5.5 * (1 - prog * 0.5);
       ctx.beginPath();
       ctx.arc(dir * 18, 12, 22 + prog * 42, Math.PI, 0);
       ctx.stroke();
@@ -616,19 +626,19 @@ export function drawCitadelEnemy(
       ctx.ellipse(dir * 18, 18, 30 + prog * 36, 10, 0, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      // Clockwork Sentinel Sweeping Halberd Cleave Arc
-      ctx.strokeStyle = '#fef08a';
-      ctx.shadowColor = '#fb7185';
-      ctx.shadowBlur = 14;
-      ctx.lineWidth = 6.5 * (1 - prog * 0.45);
+      // Clockwork Sentinel Sweeping Halberd Cleave Arc (zero shadowBlur)
+      const sA = dir > 0 ? -1.15 : Math.PI - 1.15;
+      const eA = dir > 0 ? 1.05 : Math.PI + 1.05;
+      ctx.strokeStyle = 'rgba(251, 113, 133, 0.35)';
+      ctx.lineWidth = 14 * (1 - prog * 0.45);
       ctx.beginPath();
-      ctx.arc(
-        dir * 14,
-        -2,
-        48,
-        dir > 0 ? -1.15 : Math.PI - 1.15,
-        dir > 0 ? 1.05 : Math.PI + 1.05
-      );
+      ctx.arc(dir * 14, -2, 48, sA, eA);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 6 * (1 - prog * 0.45);
+      ctx.beginPath();
+      ctx.arc(dir * 14, -2, 48, sA, eA);
       ctx.stroke();
 
       ctx.strokeStyle = '#fb7185';
@@ -712,19 +722,21 @@ export function drawSiegeEnemy(
     ctx.fill();
   }
 
-  // Iron Bulwark Directional Golden Tower Shield Arc (clearly shows protected frontal cone!)
+  // Iron Bulwark Directional Golden Tower Shield Arc (zero shadowBlur)
   if (e.type === 'bulwark') {
     ctx.save();
     ctx.translate(e.x, e.y);
-    ctx.strokeStyle = '#fbbf24';
-    ctx.shadowColor = '#f59e0b';
-    ctx.shadowBlur = 9;
-    ctx.lineWidth = 6;
     ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.32)';
+    ctx.lineWidth = 12;
     ctx.beginPath();
     ctx.arc(0, 0, e.r + 9, e.facing - 1.0, e.facing + 1.0);
     ctx.stroke();
-    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 5.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, e.r + 9, e.facing - 1.0, e.facing + 1.0);
+    ctx.stroke();
     ctx.restore();
   }
 

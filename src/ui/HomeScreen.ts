@@ -1,19 +1,16 @@
-import { audio } from '../engine/AudioSynth';
 import type { GameRegistryEntry } from '../engine/types';
 import { saveStore } from '../storage/SaveStore';
 
 export interface HomeScreenCallbacks {
   games: GameRegistryEntry[];
   onOpenMenu: () => void;
-  onQuickPlay: (gameId: string) => void;
-  onToggleAudio: () => void;
+  onLaunchGame: (entry: GameRegistryEntry) => void;
 }
 
 export function renderHomeScreen(root: HTMLElement, cb: HomeScreenCallbacks): void {
   const lastId = saveStore.getLastGameId();
   const featured = cb.games.find((g) => g.meta.id === lastId) ?? cb.games[0];
   const totalWins = saveStore.getTotalWins();
-  const muted = audio.isMuted();
 
   root.innerHTML = `
     <div class="screen-layer">
@@ -29,9 +26,6 @@ export function renderHomeScreen(root: HTMLElement, cb: HomeScreenCallbacks): vo
         </div>
         <div class="topbar-actions">
           <button class="btn btn-glass btn-sm" id="home-menu-top-btn">Games</button>
-          <button class="btn btn-glass icon-btn" id="home-audio-btn" title="Toggle Sound">
-            ${muted ? '🔇' : '🔊'}
-          </button>
         </div>
       </header>
 
@@ -78,42 +72,16 @@ export function renderHomeScreen(root: HTMLElement, cb: HomeScreenCallbacks): vo
     </div>
   `;
 
-  const bindHover = (el: Element | null) => {
-    el?.addEventListener('mouseenter', () => audio.playUiHover());
-  };
-
-  const enterBtn = root.querySelector('#home-enter-library');
-  const topMenuBtn = root.querySelector('#home-menu-top-btn');
-  const quickBtn = root.querySelector('#home-quick-play');
-  const audioBtn = root.querySelector('#home-audio-btn');
-
-  [enterBtn, topMenuBtn, quickBtn, audioBtn].forEach(bindHover);
-
-  enterBtn?.addEventListener('click', () => {
-    audio.playUiClick();
-    cb.onOpenMenu();
-  });
-  topMenuBtn?.addEventListener('click', () => {
-    audio.playUiClick();
-    cb.onOpenMenu();
-  });
-  quickBtn?.addEventListener('click', () => {
-    if (!featured) return;
-    audio.playLaunch();
-    cb.onQuickPlay(featured.meta.id);
-  });
-  audioBtn?.addEventListener('click', () => {
-    cb.onToggleAudio();
-    if (audioBtn) audioBtn.textContent = audio.isMuted() ? '🔇' : '🔊';
+  root.querySelector('#home-enter-library')?.addEventListener('click', () => cb.onOpenMenu());
+  root.querySelector('#home-menu-top-btn')?.addEventListener('click', () => cb.onOpenMenu());
+  root.querySelector('#home-quick-play')?.addEventListener('click', () => {
+    if (featured) cb.onLaunchGame(featured);
   });
 
   root.querySelectorAll<HTMLButtonElement>('[data-home-play]').forEach((card) => {
-    card.addEventListener('mouseenter', () => audio.playUiHover());
     card.addEventListener('click', () => {
-      const id = card.dataset.homePlay;
-      if (!id) return;
-      audio.playLaunch();
-      cb.onQuickPlay(id);
+      const entry = cb.games.find((g) => g.meta.id === card.dataset.homePlay);
+      if (entry) cb.onLaunchGame(entry);
     });
   });
 }

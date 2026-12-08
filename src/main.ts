@@ -1,96 +1,64 @@
 import './ui/styles.css';
 
-import { audio } from './engine/AudioSynth';
 import { HubBackgroundRenderer } from './engine/BackgroundRenderer';
 import { initPlatformDetection } from './engine/Platform';
-import { findGameById, GAME_REGISTRY } from './games/registry';
-import { saveStore } from './storage/SaveStore';
-import { mountGameShell, type GameShellHandle } from './ui/GameShell';
+import type { GameRegistryEntry } from './engine/types';
+import { GAME_REGISTRY } from './games/registry';
 import { renderHomeScreen } from './ui/HomeScreen';
 import { renderMenuScreen } from './ui/MenuScreen';
 
-type AppRoute = 'home' | 'menu' | 'play';
+type HubView = 'home' | 'menu';
 
-class AetherArcadeApp {
-  private root: HTMLElement;
+class AetherArcadeHub {
   private bgCanvas: HTMLCanvasElement;
   private screenRoot: HTMLElement;
   private hubBg: HubBackgroundRenderer;
-
   private activeCleanup: (() => void) | null = null;
-  private activeShell: GameShellHandle | null = null;
 
   constructor(root: HTMLElement) {
-    this.root = root;
     initPlatformDetection();
-    audio.setMuted(saveStore.isMuted());
 
-    this.root.innerHTML = `
+    root.innerHTML = `
       <canvas id="hub-bg-canvas"></canvas>
       <div id="screen-root" style="position:relative;z-index:2;width:100%;height:100%;"></div>
     `;
 
-    this.bgCanvas = this.root.querySelector<HTMLCanvasElement>('#hub-bg-canvas')!;
-    this.screenRoot = this.root.querySelector<HTMLElement>('#screen-root')!;
+    this.bgCanvas = root.querySelector<HTMLCanvasElement>('#hub-bg-canvas')!;
+    this.screenRoot = root.querySelector<HTMLElement>('#screen-root')!;
     this.hubBg = new HubBackgroundRenderer(this.bgCanvas);
+    this.hubBg.start();
 
-    this.navigate('home');
+    const params = new URLSearchParams(window.location.search);
+    const initialView: HubView = params.get('view') === 'menu' ? 'menu' : 'home';
+    this.showView(initialView);
   }
 
-  private clearActiveView(): void {
-    this.activeCleanup?.();
-    this.activeCleanup = null;
-    this.activeShell?.destroy();
-    this.activeShell = null;
-  }
-
-  private toggleAudio = (): void => {
-    const muted = audio.toggleMute();
-    saveStore.setMuted(muted);
+  private launchGamePage = (entry: GameRegistryEntry): void => {
+    window.location.href = entry.meta.pageUrl;
   };
 
-  public navigate(route: AppRoute, gameId?: string): void {
-    this.clearActiveView();
+  public showView(view: HubView): void {
+    this.activeCleanup?.();
+    this.activeCleanup = null;
 
-    if (route === 'home') {
-      this.bgCanvas.style.display = 'block';
-      this.hubBg.start();
+    if (view === 'home') {
       renderHomeScreen(this.screenRoot, {
         games: GAME_REGISTRY,
-        onOpenMenu: () => this.navigate('menu'),
-        onQuickPlay: (id) => this.navigate('play', id),
-        onToggleAudio: this.toggleAudio,
+        onOpenMenu: () => this.showView('menu'),
+        onLaunchGame: this.launchGamePage,
       });
       return;
     }
 
-    if (route === 'menu') {
-      this.bgCanvas.style.display = 'block';
-      this.hubBg.start();
-      this.activeCleanup = renderMenuScreen(this.screenRoot, {
-        games: GAME_REGISTRY,
-        onBackHome: () => this.navigate('home'),
-        onPlayGame: (id) => this.navigate('play', id),
-        onToggleAudio: this.toggleAudio,
-      });
-      return;
-    }
-
-    if (route === 'play' && gameId) {
-      const entry = findGameById(gameId);
-      if (!entry) {
-        this.navigate('menu');
-        return;
-      }
-      // Pause animated Hub background so 100% of GPU frame budget goes to the active game
-      this.hubBg.stop();
-      this.bgCanvas.style.display = 'none';
-      this.activeShell = mountGameShell(this.screenRoot, entry, () => this.navigate('menu'));
-    }
+    this.activeCleanup = renderMenuScreen(this.screenRoot, {
+      games: GAME_REGISTRY,
+      onBackHome: () => this.showView('home'),
+      onLaunchGame: this.launchGamePage,
+    });
   }
 }
 
 const appRoot = document.getElementById('app');
 if (appRoot) {
-  new AetherArcadeApp(appRoot);
+  new AetherArcadeHub(appRoot);
 }

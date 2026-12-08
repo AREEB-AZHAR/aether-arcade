@@ -8,16 +8,17 @@
 
 ## Overview & How It Runs
 
-**Aether Arcade** powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a single cross-platform launcher with custom animated parallax backgrounds, sculpted UI buttons, illustrated heroes, a pixel-art enemy tileset, synthesized Web Audio SFX, and unified desktop + mobile controls.
+**Aether Arcade** powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher where each game runs on its own dedicated HTML page with a full-bleed gameplay loading screen, custom animated parallax backgrounds, sculpted UI buttons, illustrated heroes, a pixel-art enemy tileset, and platform-aware desktop + mobile controls.
 
 ### Shared Engine Architecture (`src/engine/` — `AetherEngine`)
-- **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with spiral-of-death clamping, **Hit-Stop freeze frames** (`28–40ms`), and **Chrono-Forge Bullet-Time** scaling.
+- **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with spiral-of-death clamping and **Chrono-Forge Bullet-Time** scaling.
 - **`Camera.ts`** — Decoupled world-space camera with **Aim-Lead interpolation**, **720p virtual viewport scaling** (consistent tactical field-of-view across phones and desktop monitors), and **exponential spring-damper screen shake**.
 - **`InputManager.ts` & `Platform.ts`** — Startup desktop vs. mobile platform detection (`Capacitor.isNativePlatform()` + media pointer queries) so desktop Web/Windows strictly display keyboard/mouse controls and hide mobile touch controls, while Android/touch screens automatically show dual virtual thumbsticks & action buttons.
 - **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect & circle-vs-circle obstacle collision, and an epsilon-guarded **Slab-Method Ray-AABB Line-of-Sight raycaster** (`segmentIntersectsRect`, `hasLineOfSight`).
-- **`EnemyTileset.ts`** — Pixel-art sprite-sheet loader & animator (`public/assets/enemies-tileset.png`, `32×32` tiles, 10 enemy archetypes × 4 animation frames) with nearest-neighbor scaling (`imageSmoothingEnabled = false`) and pre-baked offscreen **Hit-Flash** & **Frost-Chill** variants.
-- **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Multi-layer parallax worlds (twilit astrolabe observatory, gothic cathedral clockwork gears, astral sky-islands, dusk forest valley), illustrated heroes (**Vaelen**, **Seraphina**, **Kaelen**), and `0.4s` attack telegraph rings.
-- **`ParticleSystem.ts` & `AudioSynth.ts`** — Pooled sparks, shockwave rings, floating damage callouts, and procedural Web Audio sound synthesis.
+- **`EnemyTileset.ts`** — Pixel-art sprite-sheet loader & animator (`public/assets/enemies-tileset.png`, `32×32` tiles, 10 enemy archetypes × 4 animation frames) with nearest-neighbor scaling (`imageSmoothingEnabled = false`), pre-baked offscreen **Hit-Flash** & **Frost-Chill** variants, and `whenReady()` loading synchronization.
+- **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Multi-layer parallax worlds (twilit astrolabe observatory, gothic cathedral clockwork gears, astral sky-islands, dusk forest valley), illustrated heroes (**Vaelen**, **Seraphina**, **Kaelen**), zero-blur translucent glow halos, and `0.4s` attack telegraph rings.
+- **`ParticleSystem.ts`** — Pooled sparks, shockwave rings, and floating damage callouts.
+- **Dedicated Multi-Page Game Loader (`src/pages/` & `src/ui/LoadingScreen.ts`)** — Each title runs on its own standalone page (`runeslinger.html`, `aether-clock.html`, `chrono-siege.html`) with a full-bleed gameplay image Loading Screen while preloading the enemy tileset.
 - **Flexible Fixed-Container Game Grid (`src/ui/MenuScreen.ts`)** — Every game card keeps a fixed container size (`312px × 438px`, clamped safely on narrow phones) while the column count scales automatically from 1 column on phones to 3+ columns on desktop/ultrawide screens.
 
 ---
@@ -52,6 +53,9 @@ All 10 monster archetypes across the three games animate from a single `128×320
 | :---: | :---: |
 | ![Menu Grid Desktop](docs/screenshots/menu-grid-desktop.png) | ![Menu Grid Mobile](docs/screenshots/menu-grid-mobile.png) |
 
+### Dedicated Game Loading Screen
+![Game Loading Screen](docs/screenshots/loading-screen.png)
+
 ### Included Games
 | Runeslinger: Shattered Isles | Aether-Clock Citadel | Chrono-Siege: The Last Bastion |
 | :---: | :---: | :---: |
@@ -64,13 +68,20 @@ All 10 monster archetypes across the three games animate from a single `128×320
 
 ```text
 aether-arcade/
+├── index.html                        # Home & Game Menu Hub
+├── runeslinger.html                  # Standalone page: Runeslinger
+├── aether-clock.html                 # Standalone page: Aether-Clock Citadel
+├── chrono-siege.html                 # Standalone page: Chrono-Siege
 ├── docs/
 │   ├── GAME_DESIGN_BIBLE.md          # Complete design & 3D upgrade blueprint
-│   └── screenshots/                  # Verified UI, tileset & gameplay screenshots
+│   └── screenshots/                  # Verified UI, loading, tileset & gameplay screenshots
 ├── public/
 │   ├── assets/
 │   │   ├── enemies-tileset.png       # 128x320 pixel-art enemy sprite sheet (10x4 @ 32x32)
-│   │   └── enemies-tileset.json      # Sprite atlas metadata
+│   │   ├── enemies-tileset.json      # Sprite atlas metadata
+│   │   ├── loading-runeslinger.png   # Full-bleed loading artwork for Runeslinger
+│   │   ├── loading-aether-clock.png  # Full-bleed loading artwork for Aether-Clock Citadel
+│   │   └── loading-chrono-siege.png  # Full-bleed loading artwork for Chrono-Siege
 │   ├── icon.svg                      # App icon
 │   └── manifest.webmanifest          # Web app manifest
 ├── scripts/
@@ -78,16 +89,20 @@ aether-arcade/
 ├── src/
 │   ├── engine/                       # Shared reusable AetherEngine
 │   │   ├── types.ts                  # IGameInstance, GameMetadata & primitives
-│   │   ├── GameLoop.ts               # Fixed 60Hz loop, Hit-Stop & Bullet-Time
+│   │   ├── GameLoop.ts               # Fixed 60Hz loop & Bullet-Time scaling
 │   │   ├── Camera.ts                 # Aim-Lead, 720p virtual scaling & shake
 │   │   ├── InputManager.ts           # Keyboard, Mouse, Gamepad & Touch sticks
 │   │   ├── Platform.ts               # Startup Desktop vs. Mobile detection
 │   │   ├── Physics.ts                # Platformer, obstacle & Line-of-Sight raycast utilities
 │   │   ├── ParticleSystem.ts         # Sparks, shockwave rings & damage callouts
-│   │   ├── AudioSynth.ts             # Procedural Web Audio synthesizer
 │   │   ├── EnemyTileset.ts           # Pixel-art enemy tileset loader & animator
 │   │   ├── BackgroundRenderer.ts     # Animated Hub + 3 world parallax backdrops
 │   │   └── SpriteRenderer.ts         # Illustrated heroes, tileset enemies & telegraphs
+│   ├── pages/                        # Standalone game page bootstraps
+│   │   ├── bootGamePage.ts           # Shared loading-screen & GameShell bootstrapper
+│   │   ├── runeslinger.ts
+│   │   ├── aether-clock.ts
+│   │   └── chrono-siege.ts
 │   ├── games/
 │   │   ├── registry.ts               # Pluggable game catalog
 │   │   ├── runeslinger/              # Runeslinger: Shattered Isles
@@ -96,12 +111,13 @@ aether-arcade/
 │   ├── ui/
 │   │   ├── HomeScreen.ts             # Hero landing screen
 │   │   ├── MenuScreen.ts             # Flexible fixed-card game library grid
+│   │   ├── LoadingScreen.ts          # Full-bleed gameplay image loading screen
 │   │   ├── CardArtwork.ts            # Live animated canvas card previews
-│   │   ├── GameShell.ts              # Unified HUD, Pause, Audio & Exit shell
+│   │   ├── GameShell.ts              # Unified HUD, Pause & Return-to-Menu shell
 │   │   └── styles.css                # Arcane-Clockwork UI & responsive layout
 │   ├── storage/
-│   │   └── SaveStore.ts              # LocalStorage stats, best runs & mute state
-│   └── main.ts                       # SPA screen router
+│   │   └── SaveStore.ts              # LocalStorage stats & best runs
+│   └── main.ts                       # Hub router (Home <-> Menu)
 ├── src-tauri/                        # Windows Desktop native wrapper (Tauri v2)
 ├── android/                          # Android Mobile native project (Capacitor 7)
 ├── capacitor.config.ts               # Android Capacitor configuration
@@ -167,6 +183,11 @@ npm run android:open
 ---
 
 ## Recent Updates
+- **Multi-Page Game Architecture, Full-Bleed Loading Screens, Audio Removal & Zero-Lag Optimization:**
+  - Removed all Web Audio synthesis (`AudioSynth.ts`) and audio buttons across the entire platform.
+  - Split each title onto its own dedicated Vite MPA HTML page (`runeslinger.html`, `aether-clock.html`, `chrono-siege.html`) with isolated code-split bundles and direct `./index.html?view=menu` return navigation.
+  - Added a full-bleed **Loading Screen** (`src/ui/LoadingScreen.ts`) displaying each game's gameplay image with Ken Burns zoom motion, progress bar, tip, and `enemyTileset.whenReady()` preloading.
+  - Eliminated ability-use lag & frame hiccups by removing all per-draw-call `ctx.shadowBlur` passes, removing `backdrop-filter` blur over the live 60 FPS canvas, removing per-hit movement hit-stop freezes, and caching HUD DOM references & obstacle arrays.
 - **Enemy AI, Line-of-Sight Combat, Obstacle Hitboxes & Platform Controls:**
   - Stripped all developer/engine copy from the Home & Menu screens so the in-game UI stays 100% player-facing.
   - Added startup platform detection (`src/engine/Platform.ts`) to hide mobile touch controls on desktop Web/Windows (showing only desktop control keys) while enabling touch controls on Android/mobile devices.

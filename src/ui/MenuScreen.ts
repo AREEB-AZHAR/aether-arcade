@@ -1,4 +1,3 @@
-import { audio } from '../engine/AudioSynth';
 import type { GameRegistryEntry } from '../engine/types';
 import { saveStore } from '../storage/SaveStore';
 import { mountCardArtwork } from './CardArtwork';
@@ -6,8 +5,7 @@ import { mountCardArtwork } from './CardArtwork';
 export interface MenuScreenCallbacks {
   games: GameRegistryEntry[];
   onBackHome: () => void;
-  onPlayGame: (gameId: string) => void;
-  onToggleAudio: () => void;
+  onLaunchGame: (entry: GameRegistryEntry) => void;
 }
 
 export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): () => void {
@@ -23,7 +21,6 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
 
   const render = () => {
     cleanupPreviews();
-    const muted = audio.isMuted();
     const filtered =
       activeGenre === 'ALL' ? cb.games : cb.games.filter((g) => g.meta.genre === activeGenre);
 
@@ -42,9 +39,6 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
 
           <div class="topbar-actions">
             <button class="btn btn-glass btn-sm" id="menu-back-home">← Home</button>
-            <button class="btn btn-glass icon-btn" id="menu-audio-btn" title="Toggle Sound">
-              ${muted ? '🔇' : '🔊'}
-            </button>
           </div>
         </header>
 
@@ -91,10 +85,10 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
                         ${m.highlights.map((h) => `<span class="mini-tag">${h}</span>`).join('')}
                       </div>
                       <div class="card-footer">
-                        <button class="btn btn-accent btn-play" data-play-id="${m.id}">
+                        <a class="btn btn-accent btn-play" href="${m.pageUrl}" data-play-id="${m.id}" style="text-decoration:none;">
                           <span>▶</span>
                           <span>Play Now</span>
-                        </button>
+                        </a>
                       </div>
                     </div>
                   </article>
@@ -111,37 +105,21 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
       if (id) previewCleanups.push(mountCardArtwork(canvas, id));
     });
 
-    root.querySelector('#menu-brand-home')?.addEventListener('click', () => {
-      audio.playUiClick();
-      cb.onBackHome();
-    });
-    root.querySelector('#menu-back-home')?.addEventListener('click', () => {
-      audio.playUiClick();
-      cb.onBackHome();
-    });
-
-    const audioBtn = root.querySelector('#menu-audio-btn');
-    audioBtn?.addEventListener('click', () => {
-      cb.onToggleAudio();
-      if (audioBtn) audioBtn.textContent = audio.isMuted() ? '🔇' : '🔊';
-    });
+    root.querySelector('#menu-brand-home')?.addEventListener('click', () => cb.onBackHome());
+    root.querySelector('#menu-back-home')?.addEventListener('click', () => cb.onBackHome());
 
     root.querySelectorAll<HTMLButtonElement>('.filter-chip').forEach((btn) => {
-      btn.addEventListener('mouseenter', () => audio.playUiHover());
       btn.addEventListener('click', () => {
-        audio.playUiClick();
         activeGenre = btn.dataset.genre ?? 'ALL';
         render();
       });
     });
 
-    root.querySelectorAll<HTMLButtonElement>('[data-play-id]').forEach((btn) => {
-      btn.addEventListener('mouseenter', () => audio.playUiHover());
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.playId;
-        if (!id) return;
-        audio.playLaunch();
-        cb.onPlayGame(id);
+    root.querySelectorAll<HTMLAnchorElement>('[data-play-id]').forEach((link) => {
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        const entry = cb.games.find((g) => g.meta.id === link.dataset.playId);
+        if (entry) cb.onLaunchGame(entry);
       });
     });
   };
