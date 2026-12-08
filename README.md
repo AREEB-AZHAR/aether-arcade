@@ -168,9 +168,14 @@ npm run windows:build
 # Build web bundle and sync latest assets & tileset into android/
 npm run android:sync
 
-# Open the Android project in Android Studio to run on emulator/device or build APK/AAB
+# Compile an installable Android debug APK (requires JDK 17/21 + Android SDK)
+npm run android:apk
+
+# Or open the Android project in Android Studio to run on emulator/device or build release AAB
 npm run android:open
 ```
+
+The compiled debug APK outputs to `android/app/build/outputs/apk/debug/app-debug.apk` (hardware-accelerated with immersive fullscreen mode). Transfer it to your Android device and tap to install, or run `adb install -r android/app/build/outputs/apk/debug/app-debug.apk` over USB.
 
 ---
 
