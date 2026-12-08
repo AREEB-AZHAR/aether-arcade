@@ -83,10 +83,18 @@ export class ChronoSiegeGame implements IGameInstance {
   private treeTrunks: Circle[] = [];
   private touchMounted = false;
   private binds = settingsStore.getAllKeybinds('chrono-siege');
-  private hudEls: { hp: HTMLElement | null; dash: HTMLElement | null; legend: HTMLElement | null } = {
+  private hudEls: {
+    hp: HTMLElement | null;
+    dash: HTMLElement | null;
+    legend: HTMLElement | null;
+    miniCanvas: HTMLCanvasElement | null;
+    miniCtx: CanvasRenderingContext2D | null;
+  } = {
     hp: null,
     dash: null,
     legend: null,
+    miniCanvas: null,
+    miniCtx: null,
   };
 
   private over = false;
@@ -173,15 +181,23 @@ export class ChronoSiegeGame implements IGameInstance {
         <span style="color:#6ee7b7;">🪤 TRAPS: <span id="cs-traps">2</span></span>
       </div>
 
+      <div id="cs-minimap-card" data-control-id="minimap" class="hud-panel minimap-draggable radar-card" style="border-color:rgba(52,211,153,0.45);background:rgba(11,20,15,0.88);">
+        <canvas id="cs-minimap" width="92" height="92" style="display:block;"></canvas>
+      </div>
+
       <div id="cs-modal" class="game-modal-overlay" style="display:none;"></div>
     `;
 
+    const miniCanvas = this.gctx.hudRoot.querySelector<HTMLCanvasElement>('#cs-minimap');
     this.hudEls = {
       hp: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-hp'),
       dash: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-dash'),
       legend: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-legend'),
+      miniCanvas,
+      miniCtx: miniCanvas ? miniCanvas.getContext('2d') : null,
     };
     this.syncControlsLegend();
+    applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege', this.gctx.hudRoot);
     if (isMobilePlatform()) {
       this.ensureTouchControlsMounted();
     }
@@ -189,7 +205,7 @@ export class ChronoSiegeGame implements IGameInstance {
 
   public ensureTouchControlsMounted(): void {
     if (this.touchMounted) {
-      applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege');
+      applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege', this.gctx.hudRoot);
       return;
     }
     this.touchMounted = true;
@@ -215,7 +231,7 @@ export class ChronoSiegeGame implements IGameInstance {
     if (yankBtn) this.input.bindTapButton(yankBtn, () => this.recallBolt());
     if (rollBtn) this.input.bindTapButton(rollBtn, () => this.triggerDash());
     if (trapBtn) this.input.bindTapButton(trapBtn, () => this.placeSpikeTrap());
-    applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege');
+    applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege', this.gctx.hudRoot);
   }
 
   private syncControlsLegend(): void {
@@ -1021,38 +1037,35 @@ export class ChronoSiegeGame implements IGameInstance {
     this.fx.render(ctx, bounds);
     ctx.restore();
 
-    this.drawValleyRadar(ctx);
+    this.drawValleyRadar();
   }
 
-  private drawValleyRadar(ctx: CanvasRenderingContext2D): void {
-    const isMobile = isMobilePlatform();
-    const rr = isMobile ? 30 : 42;
-    const rx = isMobile ? 46 : 58;
-    const ry = isMobile ? 128 : this.viewH - 64;
-    ctx.save();
-    ctx.fillStyle = 'rgba(11, 20, 15, 0.85)';
-    ctx.strokeStyle = 'rgba(52, 211, 153, 0.38)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(rx, ry, rr, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+  private drawValleyRadar(): void {
+    const mini = this.hudEls.miniCanvas;
+    const mctx = this.hudEls.miniCtx;
+    if (!mini || !mctx) return;
+
+    const w = mini.width;
+    const h = mini.height;
+    const rx = w / 2;
+    const ry = h / 2;
+    const rr = w / 2 - 4;
+    mctx.clearRect(0, 0, w, h);
 
     const scale = rr / 1350;
     for (const op of this.world.outposts) {
       const dx = (op.x - this.player.x) * scale;
       const dy = (op.y - this.player.y) * scale;
-      if (Math.hypot(dx, dy) > rr - 6) continue;
-      ctx.fillStyle = op.liberated ? '#10b981' : '#fbbf24';
-      ctx.beginPath();
-      ctx.arc(rx + dx, ry + dy, 4.5, 0, Math.PI * 2);
-      ctx.fill();
+      if (Math.hypot(dx, dy) > rr - 5) continue;
+      mctx.fillStyle = op.liberated ? '#10b981' : '#fbbf24';
+      mctx.beginPath();
+      mctx.arc(rx + dx, ry + dy, 4.5, 0, Math.PI * 2);
+      mctx.fill();
     }
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(rx, ry, 3, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    mctx.fillStyle = '#ffffff';
+    mctx.beginPath();
+    mctx.arc(rx, ry, 3, 0, Math.PI * 2);
+    mctx.fill();
   }
 
   public start(): void {
@@ -1078,7 +1091,7 @@ export class ChronoSiegeGame implements IGameInstance {
 
   public refreshSettings(): void {
     this.syncControlsLegend();
-    if (this.touchMounted) applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege');
+    applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege', this.gctx.hudRoot);
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
 

@@ -2,6 +2,7 @@ import { isMobilePlatform } from '../engine/Platform';
 import {
   formatKeyLabel,
   GAME_KEYBIND_DEFS,
+  isCompactLandscapeViewport,
   settingsStore,
   type GameId,
 } from '../storage/SettingsStore';
@@ -87,8 +88,8 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
             <div class="settings-section">
               <div class="toggle-row">
                 <div>
-                  <div class="toggle-title">Touch Button Layout</div>
-                  <div class="toggle-sub">Drag, reposition &amp; resize virtual sticks and buttons to your ideal spot</div>
+                  <div class="toggle-title">${isCompactLandscapeViewport() ? 'HUD, Map &amp; Touch Layout' : 'HUD &amp; Map Layout'}</div>
+                  <div class="toggle-sub">${isCompactLandscapeViewport() ? 'Drag, reposition &amp; resize the minimap and touch buttons anywhere on screen' : 'Drag, reposition &amp; resize the minimap anywhere on screen'}</div>
                 </div>
                 <button class="btn btn-primary btn-sm" id="st-open-touch-editor">Customize HUD</button>
               </div>

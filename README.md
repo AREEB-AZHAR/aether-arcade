@@ -14,7 +14,7 @@
 - **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with **true `requestAnimationFrame` halting** while paused, inside modals, or when the tab is hidden (`visibilitychange`), plus **Chrono-Forge Bullet-Time** scaling and single-frame repainting for live settings changes.
 - **`Camera.ts`** — Decoupled world-space camera with **Aim-Lead interpolation**, **720p virtual viewport scaling**, exponential spring-damper screen shake, and zero-allocation **frustum culling bounds (`getVisibleBounds`)** so off-screen worlds, enemies, projectiles, and particles never waste draw calls.
 - **`InputManager.ts` & `Platform.ts`** — Startup desktop vs. mobile detection (`Capacitor.isNativePlatform()` + media pointer queries) plus landscape lock (`sensorLandscape` on Android + rotate-to-landscape guard on mobile browsers). Touch DOM and listeners are **only mounted on mobile** (or on-demand in the Touch Layout Editor).
-- **`SettingsStore.ts`, `SettingsModal.ts` & `TouchLayoutEditor.ts`** — Persistent per-game **Keyboard Keybinds** (with dynamic in-game key legends), **Drag-and-Drop Touch Controls Customizer** (reposition, resize `75%–145%`, tune opacity, save as percentages), and a one-click **Show/Hide Enemy Detection Range** toggle.
+- **`SettingsStore.ts`, `SettingsModal.ts` & `TouchLayoutEditor.ts`** — Persistent per-game **Keyboard Keybinds** (with dynamic in-game key legends), **Drag-and-Drop HUD, Map & Touch Controls Customizer** (reposition & resize the Minimap/Radar `70%–145%` on Desktop & Mobile plus every virtual stick and button on Mobile, with viewport-edge clamping, button opacity, and percentage-based persistence), and a one-click **Show/Hide Enemy Detection Range** toggle.
 - **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect & circle-vs-circle obstacle collision, and an epsilon-guarded **Slab-Method Ray-AABB Line-of-Sight raycaster** (staggered across ticks for active enemies only; distant off-screen enemies sleep via fast squared-distance culling).
 - **`EnemyTileset.ts`** — Pixel-art sprite-sheet loader & animator (`public/assets/enemies-tileset.png`, `32×32` tiles, 10 enemy archetypes × 4 animation frames) with nearest-neighbor scaling (`imageSmoothingEnabled = false`), pre-baked offscreen **Hit-Flash** & **Frost-Chill** variants, and `whenReady()` loading synchronization.
 - **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Multi-layer parallax worlds (twilit astrolabe observatory, gothic cathedral clockwork gears, astral sky-islands, dusk forest valley), illustrated heroes (**Vaelen**, **Seraphina**, **Kaelen**), zero-blur translucent glow halos, and `0.4s` attack telegraph rings.
@@ -54,10 +54,10 @@ All 10 monster archetypes across the three games animate from a single `128×320
 | :---: | :---: |
 | ![Menu Grid Desktop](docs/screenshots/menu-grid-desktop.png) | ![Menu Grid Mobile](docs/screenshots/menu-grid-mobile.png) |
 
-### Settings, Keybinds & Landscape Touch Layout Customizer
-| Settings & Keyboard Keybinds | Drag-and-Drop Landscape Touch Editor |
+### Settings, Keybinds & Draggable HUD / Map Customizer
+| Settings & Keyboard Keybinds | Drag-and-Drop Landscape HUD & Map Editor |
 | :---: | :---: |
-| ![Settings & Keybinds](docs/screenshots/settings-keybinds.png) | ![Landscape Touch Editor](docs/screenshots/touch-editor-landscape.png) |
+| ![Settings & Keybinds](docs/screenshots/settings-keybinds.png) | ![Landscape HUD & Map Editor](docs/screenshots/touch-editor-landscape.png) |
 
 ### Dedicated Game Loading Screen
 ![Game Loading Screen](docs/screenshots/loading-screen.png)
@@ -119,7 +119,7 @@ aether-arcade/
 │   │   ├── MenuScreen.ts             # Flexible fixed-card game library grid
 │   │   ├── LoadingScreen.ts          # Full-bleed gameplay image loading screen
 │   │   ├── SettingsModal.ts          # Detection range toggle & per-game keybind editor
-│   │   ├── TouchLayoutEditor.ts      # Drag-and-drop mobile touch HUD customizer
+│   │   ├── TouchLayoutEditor.ts      # Drag-and-drop HUD, minimap & touch customizer
 │   │   ├── CardArtwork.ts            # Visibility-gated live canvas card previews
 │   │   ├── GameShell.ts              # Unified HUD, Pause, Settings & Rotate guard
 │   │   └── styles.css                # Arcane-Clockwork UI & landscape mobile layout
@@ -191,12 +191,15 @@ The compiled debug APK outputs to `android/app/build/outputs/apk/debug/app-debug
 ## Adding a New Game to the Platform
 
 1. Create a folder `src/games/<your-game>/` implementing `IGameInstance` and exporting a `GameMetadata` descriptor.
-2. Reuse `GameLoop`, `Camera`, `InputManager`, `Physics`, `ParticleSystem`, `AudioSynth`, and `EnemyTileset` from `src/engine/`.
+2. Reuse `GameLoop`, `Camera`, `InputManager`, `Physics`, `ParticleSystem`, and `EnemyTileset` from `src/engine/`.
 3. Register your entry in `src/games/registry.ts` — it immediately appears in the Home screen and flexible Menu Grid across Web, Windows, and Android.
 
 ---
 
 ## Recent Updates
+- **Draggable & Resizable Minimap / Radar Across All Three Games:**
+  - Converted the **Island Radar** (*Runeslinger*), **Citadel Map** (*Aether-Clock Citadel*), and **Valley Radar** (*Chrono-Siege*) into draggable, resizable (`70%–145%`) HUD cards inside **Customize HUD** (`TouchLayoutEditor.ts` + `SettingsStore.ts`), accessible from both Settings (`⚙`) and the Pause menu (`✋ Move Map` / `✋ Move HUD & Buttons`).
+  - Added viewport-edge clamping so neither the map nor touch buttons can clip off-screen, responsive default map placement below top-left vitals on mobile/compact landscape (zero overlap with thumb controls), clean map-only editing on desktop PCs, and percentage-based `localStorage` persistence with one-click **Reset Default**.
 - **Landscape Mobile Layout, Customizable Touch HUD, Custom Keybinds, Range Toggle & Zero-Drop Lifecycle:**
   - Locked Android natively to `sensorLandscape` (`AndroidManifest.xml`), added safe-area insets for notched phones, redesigned mobile landscape HUD spacing, and added a portrait rotate guard for mobile browsers.
   - Built an interactive **Drag-and-Drop Touch Controls Customizer** (`TouchLayoutEditor.ts`) letting mobile players move, resize (`75%–145%`), adjust opacity, and save/reset every virtual stick and button per game.

@@ -211,7 +211,7 @@ export class AetherClockGame implements IGameInstance {
 
       <div class="hud-panel controls-legend" id="ac-legend"></div>
 
-      <div id="ac-minimap-card" class="hud-panel" style="position:fixed;bottom:14px;left:14px;padding:6px;border-color:rgba(217,119,6,0.38);">
+      <div id="ac-minimap-card" data-control-id="minimap" class="hud-panel minimap-draggable" style="padding:6px;border-color:rgba(217,119,6,0.38);">
         <div style="font-size:8.5px;font-weight:800;letter-spacing:0.1em;color:#fbbf24;text-align:center;margin-bottom:3px;">CITADEL MAP</div>
         <canvas id="ac-minimap" width="160" height="98" style="display:block;"></canvas>
       </div>
@@ -221,15 +221,6 @@ export class AetherClockGame implements IGameInstance {
 
     const miniCanvas = this.gctx.hudRoot.querySelector<HTMLCanvasElement>('#ac-minimap');
     const miniCard = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-minimap-card');
-    if (miniCard && isMobilePlatform()) {
-      miniCard.style.bottom = 'auto';
-      miniCard.style.top = '78px';
-      miniCard.style.left = '12px';
-      if (miniCanvas) {
-        miniCanvas.width = 116;
-        miniCanvas.height = 70;
-      }
-    }
     this.hudEls = {
       hp: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-hp'),
       ammo: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-ammo'),
@@ -241,6 +232,7 @@ export class AetherClockGame implements IGameInstance {
       miniCard,
     };
     this.syncControlsLegend();
+    applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
     if (isMobilePlatform()) {
       this.ensureTouchControlsMounted();
     }
@@ -248,7 +240,7 @@ export class AetherClockGame implements IGameInstance {
 
   public ensureTouchControlsMounted(): void {
     if (this.touchMounted) {
-      applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock');
+      applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
       return;
     }
     this.touchMounted = true;
@@ -276,7 +268,7 @@ export class AetherClockGame implements IGameInstance {
     if (shoot) this.input.bindTapButton(shoot, () => this.fireFlintlock());
     if (dash) this.input.bindTapButton(dash, () => this.triggerDashOrPhase());
     if (jump) this.input.bindTapButton(jump, () => this.bufferJump());
-    applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock');
+    applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
   }
 
   private syncControlsLegend(): void {
@@ -1255,7 +1247,7 @@ export class AetherClockGame implements IGameInstance {
 
   public refreshSettings(): void {
     this.syncControlsLegend();
-    if (this.touchMounted) applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock');
+    applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
 

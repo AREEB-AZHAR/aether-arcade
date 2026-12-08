@@ -1,55 +1,75 @@
 import {
   applyTouchLayoutToRoot,
   GAME_TOUCH_DEFS,
+  isCompactLandscapeViewport,
   settingsStore,
   type GameId,
   type TouchControlPlacement,
 } from '../storage/SettingsStore';
 
 /**
- * Interactive Drag-and-Drop Touch Controls Customizer.
- * Lets mobile players reposition any virtual stick or action button anywhere on screen,
- * resize individual controls (0.75x - 1.45x), tune opacity, and save per game.
+ * Interactive Drag-and-Drop HUD & Touch Controls Customizer.
+ * Lets players drag, reposition, and resize the Minimap/Radar (Desktop & Mobile)
+ * plus every virtual thumbstick and touch button (Mobile / compact landscape) to their ideal screen spots.
  */
 export function openTouchLayoutEditor(
   gameId: GameId,
   touchRoot: HTMLElement,
+  hudRoot: HTMLElement,
   onClose: () => void
 ): () => void {
+  const showTouchControls = isCompactLandscapeViewport();
   const defs = GAME_TOUCH_DEFS[gameId];
   const draft: Record<string, TouchControlPlacement> = {};
   for (const def of defs) {
     draft[def.id] = settingsStore.getTouchPlacement(gameId, def.id);
   }
   let draftOpacity = settingsStore.getTouchOpacity();
-  let selectedId = defs[0]?.id ?? '';
 
-  // Ensure touch controls exist & are visible even if previewing from desktop
+  // Only show touch controls on mobile / compact landscape so desktop PC screens stay uncluttered
   const prevForceShow = touchRoot.dataset.forceShow;
-  touchRoot.dataset.forceShow = 'true';
-  touchRoot.classList.add('editing-layout');
+  if (showTouchControls) {
+    touchRoot.dataset.forceShow = 'true';
+    touchRoot.classList.add('editing-layout');
+  }
+  hudRoot.classList.add('editing-hud-layout');
 
-  const controls = Array.from(touchRoot.querySelectorAll<HTMLElement>('[data-control-id]'));
+  const controls: HTMLElement[] = [];
+  for (const def of defs) {
+    if (!showTouchControls && def.id !== 'minimap') continue;
+    const el =
+      touchRoot.querySelector<HTMLElement>(`[data-control-id="${def.id}"]`) ??
+      hudRoot.querySelector<HTMLElement>(`[data-control-id="${def.id}"]`);
+    if (el) controls.push(el);
+  }
+
+  let selectedId = 'minimap';
   const cleanups: Array<() => void> = [];
 
   const overlay = document.createElement('div');
   overlay.className = 'touch-editor-bar';
   overlay.innerHTML = `
     <div class="touch-editor-header">
-      <strong>Customize Touch Layout</strong>
-      <span id="te-selected-label" style="color:#fde68a;font-size:11px;font-weight:700;">Drag any button to move</span>
+      <strong>${showTouchControls ? 'Customize HUD &amp; Map Layout' : 'Customize Map Layout'}</strong>
+      <span id="te-selected-label" style="color:#fde68a;font-size:11px;font-weight:700;">Drag map${showTouchControls ? ' or buttons' : ''} to move</span>
     </div>
     <div class="touch-editor-sliders">
       <label class="te-slider-row">
         <span>Size</span>
-        <input id="te-scale" type="range" min="75" max="145" step="5" value="100" />
+        <input id="te-scale" type="range" min="70" max="145" step="5" value="100" />
         <span id="te-scale-val">100%</span>
       </label>
-      <label class="te-slider-row">
-        <span>Opacity</span>
-        <input id="te-opacity" type="range" min="35" max="100" step="5" value="${Math.round(draftOpacity * 100)}" />
-        <span id="te-opacity-val">${Math.round(draftOpacity * 100)}%</span>
-      </label>
+      ${
+        showTouchControls
+          ? `
+          <label class="te-slider-row">
+            <span>Button Opacity</span>
+            <input id="te-opacity" type="range" min="35" max="100" step="5" value="${Math.round(draftOpacity * 100)}" />
+            <span id="te-opacity-val">${Math.round(draftOpacity * 100)}%</span>
+          </label>
+          `
+          : ''
+      }
     </div>
     <div class="touch-editor-actions">
       <button class="btn btn-glass btn-sm" id="te-reset">Reset Default</button>
@@ -61,8 +81,8 @@ export function openTouchLayoutEditor(
   const selectedLabelEl = overlay.querySelector<HTMLElement>('#te-selected-label')!;
   const scaleInput = overlay.querySelector<HTMLInputElement>('#te-scale')!;
   const scaleValEl = overlay.querySelector<HTMLElement>('#te-scale-val')!;
-  const opacityInput = overlay.querySelector<HTMLInputElement>('#te-opacity')!;
-  const opacityValEl = overlay.querySelector<HTMLElement>('#te-opacity-val')!;
+  const opacityInput = overlay.querySelector<HTMLInputElement>('#te-opacity');
+  const opacityValEl = overlay.querySelector<HTMLElement>('#te-opacity-val');
 
   const syncVisuals = () => {
     for (const el of controls) {
@@ -74,7 +94,9 @@ export function openTouchLayoutEditor(
       el.style.right = 'auto';
       el.style.bottom = 'auto';
       el.style.transform = `translate(-50%, -50%) scale(${pl.scale.toFixed(2)})`;
-      el.style.opacity = String(draftOpacity);
+      if (id !== 'minimap') {
+        el.style.opacity = String(draftOpacity);
+      }
       el.classList.toggle('te-selected', id === selectedId);
     }
 
@@ -86,9 +108,11 @@ export function openTouchLayoutEditor(
       scaleInput.value = String(pct);
       scaleValEl.textContent = `${pct}%`;
     }
-    const opPct = Math.round(draftOpacity * 100);
-    opacityInput.value = String(opPct);
-    opacityValEl.textContent = `${opPct}%`;
+    if (opacityInput && opacityValEl) {
+      const opPct = Math.round(draftOpacity * 100);
+      opacityInput.value = String(opPct);
+      opacityValEl.textContent = `${opPct}%`;
+    }
   };
 
   for (const el of controls) {
@@ -117,10 +141,13 @@ export function openTouchLayoutEditor(
       e.preventDefault();
       const vw = Math.max(1, window.innerWidth);
       const vh = Math.max(1, window.innerHeight);
+      const rect = el.getBoundingClientRect();
+      const marginX = Math.min(0.42, (rect.width * 0.5 + 8) / vw);
+      const marginY = Math.min(0.42, (rect.height * 0.5 + 8) / vh);
       const cx = e.clientX - startOffsetX;
       const cy = e.clientY - startOffsetY;
-      draft[id].xPct = Math.max(0.05, Math.min(0.95, cx / vw));
-      draft[id].yPct = Math.max(0.14, Math.min(0.92, cy / vh));
+      draft[id].xPct = Math.max(marginX, Math.min(1 - marginX, cx / vw));
+      draft[id].yPct = Math.max(marginY, Math.min(1 - marginY, cy / vh));
       syncVisuals();
     };
 
@@ -154,14 +181,14 @@ export function openTouchLayoutEditor(
     syncVisuals();
   });
 
-  opacityInput.addEventListener('input', () => {
+  opacityInput?.addEventListener('input', () => {
     draftOpacity = Number(opacityInput.value) / 100;
     syncVisuals();
   });
 
   overlay.querySelector('#te-reset')?.addEventListener('click', () => {
     for (const def of defs) {
-      draft[def.id] = { ...def.defaultPlacement };
+      draft[def.id] = settingsStore.getDefaultTouchPlacement(gameId, def.id);
     }
     draftOpacity = 0.86;
     settingsStore.resetTouchLayout(gameId);
@@ -174,14 +201,32 @@ export function openTouchLayoutEditor(
     if (closed) return;
     closed = true;
     if (save) {
-      settingsStore.setTouchLayout(gameId, draft);
+      const customOnly: Record<string, TouchControlPlacement> = {};
+      for (const def of defs) {
+        const pl = draft[def.id];
+        const base = settingsStore.getDefaultTouchPlacement(gameId, def.id);
+        if (
+          pl &&
+          (Math.abs(pl.xPct - base.xPct) > 0.002 ||
+            Math.abs(pl.yPct - base.yPct) > 0.002 ||
+            Math.abs(pl.scale - base.scale) > 0.005)
+        ) {
+          customOnly[def.id] = { ...pl };
+        }
+      }
+      if (Object.keys(customOnly).length > 0) {
+        settingsStore.setTouchLayout(gameId, customOnly);
+      } else {
+        settingsStore.resetTouchLayout(gameId);
+      }
       settingsStore.setTouchOpacity(draftOpacity);
     }
     for (const fn of cleanups) fn();
     touchRoot.classList.remove('editing-layout');
+    hudRoot.classList.remove('editing-hud-layout');
     if (prevForceShow) touchRoot.dataset.forceShow = prevForceShow;
     else delete touchRoot.dataset.forceShow;
-    applyTouchLayoutToRoot(touchRoot, gameId);
+    applyTouchLayoutToRoot(touchRoot, gameId, hudRoot);
     overlay.remove();
     onClose();
   };

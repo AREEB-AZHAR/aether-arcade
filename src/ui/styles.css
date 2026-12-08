@@ -796,10 +796,48 @@ html, body, #app {
   filter: brightness(1.25);
 }
 
-/* Touch Editor Highlight & Toolbar */
+/* Touch & Map Editor Highlight & Toolbar */
 .shell-touch-root.editing-layout {
   background: rgba(5, 8, 18, 0.55);
   pointer-events: auto;
+}
+
+.shell-hud-root.editing-hud-layout {
+  z-index: 68;
+  pointer-events: none;
+}
+
+.shell-hud-root.editing-hud-layout [data-control-id='minimap'] {
+  position: fixed !important;
+  z-index: 70 !important;
+  pointer-events: auto !important;
+  touch-action: none !important;
+  cursor: grab !important;
+  outline: 2px dashed rgba(251, 191, 36, 0.85) !important;
+  outline-offset: 4px;
+}
+
+.shell-hud-root.editing-hud-layout [data-control-id='minimap'].te-selected {
+  outline: 3px solid #38bdf8 !important;
+  box-shadow: 0 0 24px rgba(56, 189, 248, 0.58) !important;
+}
+
+.minimap-draggable {
+  position: fixed;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.radar-card {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 16, 30, 0.88);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
 }
 
 .shell-touch-root.editing-layout .touch-stick,

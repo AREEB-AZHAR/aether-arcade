@@ -1,3 +1,5 @@
+import { isMobilePlatform } from '../engine/Platform';
+
 export type GameId = 'runeslinger' | 'aether-clock' | 'chrono-siege';
 
 export interface KeybindDefinition {
@@ -54,6 +56,7 @@ export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
     { id: 'moveStick', label: 'Move Stick', defaultPlacement: { xPct: 0.13, yPct: 0.72, scale: 1 } },
     { id: 'aimStick', label: 'Aim & Fire Stick', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
     { id: 'dash', label: 'Dash Button', defaultPlacement: { xPct: 0.72, yPct: 0.78, scale: 1 } },
+    { id: 'minimap', label: 'Island Radar Map', defaultPlacement: { xPct: 0.08, yPct: 0.87, scale: 1 } },
   ],
   'aether-clock': [
     { id: 'left', label: 'Move Left', defaultPlacement: { xPct: 0.085, yPct: 0.78, scale: 1 } },
@@ -63,6 +66,7 @@ export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
     { id: 'dash', label: 'Dash / Phase', defaultPlacement: { xPct: 0.795, yPct: 0.82, scale: 0.95 } },
     { id: 'shoot', label: 'Musket', defaultPlacement: { xPct: 0.895, yPct: 0.52, scale: 0.96 } },
     { id: 'slash', label: 'Rapier', defaultPlacement: { xPct: 0.78, yPct: 0.56, scale: 0.95 } },
+    { id: 'minimap', label: 'Citadel Map', defaultPlacement: { xPct: 0.11, yPct: 0.86, scale: 1 } },
   ],
   'chrono-siege': [
     { id: 'moveStick', label: 'Move Stick', defaultPlacement: { xPct: 0.13, yPct: 0.72, scale: 1 } },
@@ -70,6 +74,7 @@ export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
     { id: 'yank', label: 'Yank Recall', defaultPlacement: { xPct: 0.725, yPct: 0.77, scale: 1 } },
     { id: 'roll', label: 'Dodge Roll', defaultPlacement: { xPct: 0.735, yPct: 0.5, scale: 0.95 } },
     { id: 'trap', label: 'Spike Trap', defaultPlacement: { xPct: 0.62, yPct: 0.8, scale: 0.9 } },
+    { id: 'minimap', label: 'Valley Radar Map', defaultPlacement: { xPct: 0.08, yPct: 0.87, scale: 1 } },
   ],
 };
 
@@ -81,6 +86,10 @@ interface StoredSettings {
 }
 
 const SETTINGS_KEY = 'aether_arcade_settings_v1';
+
+export function isCompactLandscapeViewport(): boolean {
+  return isMobilePlatform() || (typeof window !== 'undefined' && window.innerHeight <= 540);
+}
 
 export function formatKeyLabel(key: string): string {
   const k = key.toLowerCase();
@@ -191,11 +200,22 @@ class SettingsStore {
     this.persist();
   }
 
+  public getDefaultTouchPlacement(gameId: GameId, controlId: string): TouchControlPlacement {
+    // On mobile & compact landscape viewports, place the minimap neatly below top-left vitals
+    // so it never overlaps the left thumb controls or clips the bottom edge
+    if (controlId === 'minimap' && isCompactLandscapeViewport()) {
+      return gameId === 'aether-clock'
+        ? { xPct: 0.11, yPct: 0.32, scale: 0.72 }
+        : { xPct: 0.08, yPct: 0.33, scale: 0.85 };
+    }
+    const def = GAME_TOUCH_DEFS[gameId].find((d) => d.id === controlId);
+    return def ? { ...def.defaultPlacement } : { xPct: 0.5, yPct: 0.75, scale: 1 };
+  }
+
   public getTouchPlacement(gameId: GameId, controlId: string): TouchControlPlacement {
     const custom = this.state.touchLayouts[gameId]?.[controlId];
     if (custom) return { ...custom };
-    const def = GAME_TOUCH_DEFS[gameId].find((d) => d.id === controlId);
-    return def ? { ...def.defaultPlacement } : { xPct: 0.5, yPct: 0.75, scale: 1 };
+    return this.getDefaultTouchPlacement(gameId, controlId);
   }
 
   public setTouchLayout(gameId: GameId, layout: Record<string, TouchControlPlacement>): void {
@@ -212,13 +232,20 @@ class SettingsStore {
 export const settingsStore = new SettingsStore();
 
 /**
- * Applies saved percentage coordinates & scale to mounted mobile touch controls.
+ * Applies saved percentage coordinates & scale to mounted mobile touch controls AND the draggable minimap.
  */
-export function applyTouchLayoutToRoot(touchRoot: HTMLElement, gameId: GameId): void {
+export function applyTouchLayoutToRoot(
+  touchRoot: HTMLElement,
+  gameId: GameId,
+  hudRoot?: HTMLElement
+): void {
   const opacity = settingsStore.getTouchOpacity();
   touchRoot.style.setProperty('--touch-opacity', String(opacity));
   for (const def of GAME_TOUCH_DEFS[gameId]) {
-    const el = touchRoot.querySelector<HTMLElement>(`[data-control-id="${def.id}"]`);
+    const el =
+      touchRoot.querySelector<HTMLElement>(`[data-control-id="${def.id}"]`) ??
+      hudRoot?.querySelector<HTMLElement>(`[data-control-id="${def.id}"]`) ??
+      null;
     if (!el) continue;
     const pl = settingsStore.getTouchPlacement(gameId, def.id);
     el.style.left = `${(pl.xPct * 100).toFixed(2)}%`;
@@ -226,6 +253,8 @@ export function applyTouchLayoutToRoot(touchRoot: HTMLElement, gameId: GameId): 
     el.style.right = 'auto';
     el.style.bottom = 'auto';
     el.style.transform = `translate(-50%, -50%) scale(${pl.scale.toFixed(2)})`;
-    el.style.opacity = String(opacity);
+    if (def.id !== 'minimap') {
+      el.style.opacity = String(opacity);
+    }
   }
 }

@@ -2,6 +2,7 @@ import { isMobilePlatform } from '../engine/Platform';
 import type { GameRegistryEntry, IGameInstance } from '../engine/types';
 import { saveStore } from '../storage/SaveStore';
 import {
+  applyTouchLayoutToRoot,
   formatKeyLabel,
   GAME_KEYBIND_DEFS,
   settingsStore,
@@ -48,11 +49,7 @@ export function mountGameShell(
           <div class="modal-btn-row">
             <button class="btn btn-primary" id="pause-resume-btn">▶ Resume</button>
             <button class="btn btn-glass" id="pause-settings-btn">⚙ Settings &amp; Controls</button>
-            ${
-              isMobilePlatform()
-                ? `<button class="btn btn-glass" id="pause-touch-btn">✋ Move Buttons</button>`
-                : ''
-            }
+            <button class="btn btn-glass" id="pause-touch-btn">${isMobilePlatform() ? '✋ Move HUD &amp; Buttons' : '✋ Move Map'}</button>
             <button class="btn btn-glass" id="pause-restart-btn">↻ Restart</button>
             <button class="btn btn-danger" id="pause-exit-btn">← Exit to Menu</button>
           </div>
@@ -109,6 +106,7 @@ export function mountGameShell(
     canvas.height = Math.floor(viewH * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     instance?.resize(viewW, viewH);
+    applyTouchLayoutToRoot(touchRoot, gameId, hudRoot);
   };
 
   instance = entry.create({
@@ -144,7 +142,7 @@ export function mountGameShell(
     closeActiveOverlay?.();
     setPauseOverlay(true, false);
     instance.ensureTouchControlsMounted();
-    closeActiveOverlay = openTouchLayoutEditor(gameId, touchRoot, () => {
+    closeActiveOverlay = openTouchLayoutEditor(gameId, touchRoot, hudRoot, () => {
       closeActiveOverlay = null;
       instance?.refreshSettings();
       setPauseOverlay(true, true);
