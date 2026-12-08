@@ -36,15 +36,11 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
             </div>
             <div>
               <div class="brand-title">AETHER ARCADE</div>
-              <div class="brand-sub">Game Library</div>
+              <div class="brand-sub">Realm Selection</div>
             </div>
           </div>
 
           <div class="topbar-actions">
-            <div class="platform-pill">
-              <span class="pulse-dot"></span>
-              <span>Flexible Fixed-Card Grid</span>
-            </div>
             <button class="btn btn-glass btn-sm" id="menu-back-home">← Home</button>
             <button class="btn btn-glass icon-btn" id="menu-audio-btn" title="Toggle Sound">
               ${muted ? '🔇' : '🔊'}
@@ -56,7 +52,7 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
           <div class="menu-header">
             <div>
               <h1 class="menu-title">Select Your Realm</h1>
-              <p class="menu-sub">Fixed-dimension game containers with automatic multi-column coverage across mobile, tablet, laptop &amp; ultrawide screens.</p>
+              <p class="menu-sub">Choose an adventure to begin your run.</p>
             </div>
             <div class="filter-bar" role="tablist" aria-label="Filter by genre">
               ${genres
@@ -105,37 +101,16 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
                 `;
               })
               .join('')}
-
-            ${
-              activeGenre === 'ALL'
-                ? `
-                  <article class="game-card game-card-upcoming" aria-label="Modular Engine Slot">
-                    <div style="font-size:32px;margin-bottom:10px;opacity:0.85;">✦</div>
-                    <h2 class="card-title" style="font-size:17px;">Drop-In Engine Slot</h2>
-                    <p class="card-desc" style="margin-top:8px;">
-                      Built on <strong>AetherEngine</strong>. Register any new title in <code>src/games/registry.ts</code> and it automatically joins this responsive grid on Web, Windows &amp; Android.
-                    </p>
-                    <div class="card-tags" style="justify-content:center;margin-top:8px;">
-                      <span class="mini-tag">IGameModule</span>
-                      <span class="mini-tag">60Hz Physics</span>
-                      <span class="mini-tag">Auto Touch HUD</span>
-                    </div>
-                  </article>
-                `
-                : ''
-            }
           </section>
         </main>
       </div>
     `;
 
-    // Mount live procedural canvas artwork inside every card
     root.querySelectorAll<HTMLCanvasElement>('.card-art-canvas').forEach((canvas) => {
       const id = canvas.dataset.previewId;
       if (id) previewCleanups.push(mountCardArtwork(canvas, id));
     });
 
-    // Wire actions
     root.querySelector('#menu-brand-home')?.addEventListener('click', () => {
       audio.playUiClick();
       cb.onBackHome();

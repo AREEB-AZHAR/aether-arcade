@@ -45,6 +45,78 @@ export function distToSegment(
   return Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy));
 }
 
+/**
+ * Epsilon-guarded 2D Ray-AABB Slab Method:
+ * Returns true if the line segment (x1,y1)->(x2,y2) intersects the given rectangle.
+ */
+export function segmentIntersectsRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  rect: Rect
+): boolean {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let tMin = 0;
+  let tMax = 1;
+
+  // X slab
+  if (Math.abs(dx) < 1e-8) {
+    if (x1 < rect.x || x1 > rect.x + rect.w) return false;
+  } else {
+    const invX = 1 / dx;
+    let t1 = (rect.x - x1) * invX;
+    let t2 = (rect.x + rect.w - x1) * invX;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+
+  // Y slab
+  if (Math.abs(dy) < 1e-8) {
+    if (y1 < rect.y || y1 > rect.y + rect.h) return false;
+  } else {
+    const invY = 1 / dy;
+    let t1 = (rect.y - y1) * invY;
+    let t2 = (rect.y + rect.h - y1) * invY;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+
+  return tMax >= 0 && tMin <= 1;
+}
+
+/**
+ * Line-of-Sight occlusion check against solid AABB walls/floors.
+ * Returns true when no blocking rectangle lies between (x1,y1) and (x2,y2).
+ */
+export function hasLineOfSight(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  solidRects: Rect[]
+): boolean {
+  for (const r of solidRects) {
+    if (segmentIntersectsRect(x1, y1, x2, y2, r)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function resolveCircleRects(ent: Circle, walls: Rect[]): boolean {
   let collided = false;
   for (const w of walls) {

@@ -4,9 +4,17 @@ import { Camera } from '../../engine/Camera';
 import { GameLoop } from '../../engine/GameLoop';
 import { InputManager } from '../../engine/InputManager';
 import { ParticleSystem } from '../../engine/ParticleSystem';
-import { angleDiff, distToSegment, resolveCircleRects, rotateTowards } from '../../engine/Physics';
+import {
+  angleDiff,
+  distToSegment,
+  resolveCircleObstacles,
+  resolveCircleRects,
+  rotateTowards,
+  segmentIntersectsRect,
+} from '../../engine/Physics';
+import { isMobilePlatform } from '../../engine/Platform';
 import { drawKaelen, drawSiegeEnemy } from '../../engine/SpriteRenderer';
-import type { GameContext, GameMetadata, IGameInstance, Rect } from '../../engine/types';
+import type { Circle, GameContext, GameMetadata, IGameInstance, Rect } from '../../engine/types';
 
 interface Outpost {
   id: number;
@@ -29,6 +37,8 @@ interface SiegeEnemy {
   hitCd: number;
   attackCd: number;
   flash: number;
+  detectRange: number;
+  alerted: boolean;
 }
 
 export const CHRONO_SIEGE_META: GameMetadata = {
@@ -44,8 +54,8 @@ export const CHRONO_SIEGE_META: GameMetadata = {
     'Wield a single enchanted Tether-Crossbow across a besieged valley. Pin your bolt behind shielded knights, roll to flank, and yank it back for devastating backstabs.',
   highlights: ['Single-Bolt Tether', '1.25x Backstab Yank', 'Outpost Blueprints'],
   controls: [
-    { keys: 'W A S D / Left Stick', action: 'Navigate valley roads & ruin cover' },
-    { keys: 'Left Click / Aim Stick', action: 'Launch Tether-Bolt (Click again to Yank!)' },
+    { keys: 'W A S D', action: 'Navigate valley roads & ruin cover' },
+    { keys: 'Left Click', action: 'Launch Tether-Bolt (Click again to Yank!)' },
     { keys: 'Right Click / E', action: 'Recall pinned bolt through enemy backs' },
     { keys: 'Space / Q', action: 'Ranger Dodge-Roll & Deploy Spike Trap' },
   ],
@@ -64,9 +74,9 @@ export class ChronoSiegeGame implements IGameInstance {
   private world!: {
     walls: Rect[];
     outposts: Outpost[];
-    barrels: Array<{ x: number; y: number }>;
+    barrels: Array<{ x: number; y: number; r: number }>;
     enemies: SiegeEnemy[];
-    trees: Array<{ x: number; y: number; r: number }>;
+    trees: Array<{ x: number; y: number; r: number; trunkR: number }>;
   };
 
   private over = false;
@@ -240,38 +250,56 @@ export class ChronoSiegeGame implements IGameInstance {
     ];
 
     const barrels = [
-      { x: -340, y: 20 },
-      { x: 340, y: 20 },
-      { x: -860, y: -30 },
-      { x: -860, y: 190 },
-      { x: 860, y: -30 },
-      { x: 860, y: 190 },
-      { x: -110, y: -750 },
-      { x: 110, y: -750 },
-      { x: 0, y: -460 },
+      { x: -340, y: 20, r: 16 },
+      { x: 340, y: 20, r: 16 },
+      { x: -860, y: -30, r: 16 },
+      { x: -860, y: 190, r: 16 },
+      { x: 860, y: -30, r: 16 },
+      { x: 860, y: 190, r: 16 },
+      { x: -110, y: -750, r: 16 },
+      { x: 110, y: -750, r: 16 },
+      { x: 0, y: -460, r: 16 },
     ];
 
     const enemies: SiegeEnemy[] = [
-      { x: -310, y: -40, r: 16, hp: 60, maxHp: 60, type: 'raider', facing: 0, hitCd: 0, attackCd: 1.5, flash: 0 },
-      { x: 310, y: 60, r: 18, hp: 90, maxHp: 90, type: 'bulwark', facing: Math.PI, hitCd: 0, attackCd: 1.8, flash: 0 },
-      { x: -860, y: 80, r: 18, hp: 95, maxHp: 95, type: 'bulwark', facing: 0, hitCd: 0, attackCd: 1.6, flash: 0 },
-      { x: -930, y: 10, r: 15, hp: 55, maxHp: 55, type: 'raider', facing: 0, hitCd: 0, attackCd: 1.4, flash: 0 },
-      { x: -930, y: 150, r: 15, hp: 55, maxHp: 55, type: 'raider', facing: 0, hitCd: 0, attackCd: 1.4, flash: 0 },
-      { x: 860, y: 80, r: 18, hp: 95, maxHp: 95, type: 'bulwark', facing: Math.PI, hitCd: 0, attackCd: 1.6, flash: 0 },
-      { x: 920, y: 10, r: 18, hp: 95, maxHp: 95, type: 'bulwark', facing: Math.PI, hitCd: 0, attackCd: 1.7, flash: 0 },
-      { x: 840, y: 165, r: 15, hp: 55, maxHp: 55, type: 'raider', facing: Math.PI, hitCd: 0, attackCd: 1.3, flash: 0 },
-      { x: -90, y: -440, r: 18, hp: 95, maxHp: 95, type: 'bulwark', facing: Math.PI / 2, hitCd: 0, attackCd: 1.6, flash: 0 },
-      { x: 90, y: -440, r: 15, hp: 60, maxHp: 60, type: 'raider', facing: Math.PI / 2, hitCd: 0, attackCd: 1.4, flash: 0 },
-      { x: 0, y: -820, r: 28, hp: 280, maxHp: 280, type: 'golem', facing: Math.PI / 2, hitCd: 0, attackCd: 1.4, flash: 0 },
-      { x: -140, y: -760, r: 18, hp: 100, maxHp: 100, type: 'bulwark', facing: Math.PI / 2, hitCd: 0, attackCd: 1.6, flash: 0 },
-      { x: 140, y: -760, r: 18, hp: 100, maxHp: 100, type: 'bulwark', facing: Math.PI / 2, hitCd: 0, attackCd: 1.6, flash: 0 },
+      { x: -310, y: -40, r: 16, hp: 60, maxHp: 60, type: 'raider', facing: 0, hitCd: 0, attackCd: 1.5, flash: 0, detectRange: 260, alerted: false },
+      { x: 310, y: 60, r: 18, hp: 90, maxHp: 90, type: 'bulwark', facing: Math.PI, hitCd: 0, attackCd: 1.8, flash: 0, detectRange: 270, alerted: false },
+      { x: -860, y: 80, r: 18, hp: 95, maxHp: 95, type: 'bulwark', facing: 0, hitCd: 0, attackCd: 1.6, flash: 0, detectRange: 280, alerted: false },
+      { x: -930, y: 10, r: 15, hp: 55, maxHp: 55, type: 'raider', facing: 0, hitCd: 0, attackCd: 1.4, flash: 0, detectRange: 250, alerted: false },
+      { x: -930, y: 150, r: 15, hp: 55, maxHp: 55, type: 'raider', facing: 0, hitCd: 0, attackCd: 1.4, flash: 0, detectRange: 250, alerted: false },
+      { x: 860, y: 80, r: 18, hp: 95, maxHp: 95, type: 'bulwark', facing: Math.PI, hitCd: 0, attackCd: 1.6, flash: 0, detectRange: 280, alerted: false },
+      { x: 920, y: 10, r: 18, hp: 95, maxHp: 95, type: 'bulwark', facing: Math.PI, hitCd: 0, attackCd: 1.7, flash: 0, detectRange: 280, alerted: false },
+      { x: 840, y: 165, r: 15, hp: 55, maxHp: 55, type: 'raider', facing: Math.PI, hitCd: 0, attackCd: 1.3, flash: 0, detectRange: 250, alerted: false },
+      { x: -90, y: -440, r: 18, hp: 95, maxHp: 95, type: 'bulwark', facing: Math.PI / 2, hitCd: 0, attackCd: 1.6, flash: 0, detectRange: 270, alerted: false },
+      { x: 90, y: -440, r: 15, hp: 60, maxHp: 60, type: 'raider', facing: Math.PI / 2, hitCd: 0, attackCd: 1.4, flash: 0, detectRange: 255, alerted: false },
+      { x: 0, y: -820, r: 28, hp: 280, maxHp: 280, type: 'golem', facing: Math.PI / 2, hitCd: 0, attackCd: 1.4, flash: 0, detectRange: 380, alerted: false },
+      { x: -140, y: -760, r: 18, hp: 100, maxHp: 100, type: 'bulwark', facing: Math.PI / 2, hitCd: 0, attackCd: 1.6, flash: 0, detectRange: 290, alerted: false },
+      { x: 140, y: -760, r: 18, hp: 100, maxHp: 100, type: 'bulwark', facing: Math.PI / 2, hitCd: 0, attackCd: 1.6, flash: 0, detectRange: 290, alerted: false },
     ];
 
-    const trees = Array.from({ length: 44 }, (_, i) => {
+    // Place solid forest trees strictly clear of cobblestone roads, walls, outposts, barrels & spawn
+    const trees: Array<{ x: number; y: number; r: number; trunkR: number }> = [];
+    for (let i = 0; i < 64; i++) {
       const a = i * 2.39996;
-      const d = 300 + ((i * 23) % 920);
-      return { x: Math.cos(a) * d, y: Math.sin(a) * d, r: 22 + (i % 4) * 6 };
-    });
+      const d = 290 + ((i * 29) % 940);
+      const tx = Math.cos(a) * d;
+      const ty = Math.sin(a) * d;
+      const r = 24 + (i % 4) * 6;
+      const trunkR = Math.round(r * 0.54);
+
+      // Keep roads clear
+      if (Math.abs(tx) < 115 && ty > -820 && ty < 390) continue;
+      if (Math.abs(ty - 80) < 110 && Math.abs(tx) < 920) continue;
+      // Keep outposts clear
+      if (outposts.some((op) => Math.hypot(tx - op.x, ty - op.y) < op.radius + r + 26)) continue;
+      // Keep walls clear
+      if (walls.some((w) => tx + r > w.x - 16 && tx - r < w.x + w.w + 16 && ty + r > w.y - 16 && ty - r < w.y + w.h + 16)) continue;
+      // Keep barrels & enemies clear
+      if (barrels.some((br) => Math.hypot(tx - br.x, ty - br.y) < r + br.r + 18)) continue;
+      if (enemies.some((en) => Math.hypot(tx - en.x, ty - en.y) < r + en.r + 22)) continue;
+
+      trees.push({ x: tx, y: ty, r, trunkR });
+    }
 
     this.world = { walls, outposts, barrels, enemies, trees };
     this.player = {
@@ -458,6 +486,12 @@ export class ChronoSiegeGame implements IGameInstance {
 
     p.x += p.vx * dt;
     p.y += p.vy * dt;
+    const solidObstacles: Circle[] = [
+      ...this.world.trees.map((tr) => ({ x: tr.x, y: tr.y, r: tr.trunkR })),
+      ...this.world.barrels,
+    ];
+    resolveCircleRects(p, this.world.walls);
+    resolveCircleObstacles(p, solidObstacles);
     resolveCircleRects(p, this.world.walls);
 
     if (this.input.touch.aiming) {
@@ -485,14 +519,22 @@ export class ChronoSiegeGame implements IGameInstance {
       b.x += b.vx * dt;
       b.y += b.vy * dt;
 
-      let hitWall = false;
+      let hitObstacle = false;
       for (const w of this.world.walls) {
-        if (b.x > w.x && b.x < w.x + w.w && b.y > w.y && b.y < w.y + w.h) {
-          hitWall = true;
+        if (segmentIntersectsRect(px, py, b.x, b.y, w)) {
+          hitObstacle = true;
           break;
         }
       }
-      if (hitWall || Math.hypot(b.x - p.x, b.y - p.y) > 780) {
+      if (!hitObstacle) {
+        for (const tr of this.world.trees) {
+          if (distToSegment(tr.x, tr.y, px, py, b.x, b.y) < tr.trunkR + 4) {
+            hitObstacle = true;
+            break;
+          }
+        }
+      }
+      if (hitObstacle || Math.hypot(b.x - p.x, b.y - p.y) > 780) {
         b.state = 'PINNED';
         b.pinnedTime = 0;
         audio.playShieldClang();
@@ -556,7 +598,7 @@ export class ChronoSiegeGame implements IGameInstance {
       }
     }
 
-    // Enemies
+    // Enemies (Aggro-gated by visible detection range!)
     for (let i = this.world.enemies.length - 1; i >= 0; i--) {
       const e = this.world.enemies[i];
       e.hitCd = Math.max(0, e.hitCd - dt);
@@ -565,7 +607,15 @@ export class ChronoSiegeGame implements IGameInstance {
       const dx = p.x - e.x;
       const dy = p.y - e.y;
       const dist = Math.hypot(dx, dy);
-      if (dist < 560) {
+
+      if (dist <= e.detectRange && !e.alerted) {
+        e.alerted = true;
+        this.fx.spawnText(e.x, e.y - e.r - 22, '!', '#fde047', 1.15);
+      } else if (e.alerted && dist > e.detectRange * 1.3) {
+        e.alerted = false;
+      }
+
+      if (e.alerted) {
         const targetA = Math.atan2(dy, dx);
         const turnRate = e.type === 'bulwark' ? 1.65 : 4.5;
         e.facing = rotateTowards(e.facing, targetA, turnRate * dt);
@@ -577,6 +627,8 @@ export class ChronoSiegeGame implements IGameInstance {
           e.y += Math.sin(e.facing) * spd * dt;
         }
         resolveCircleRects(e, this.world.walls);
+        resolveCircleObstacles(e, solidObstacles);
+        resolveCircleRects(e, this.world.walls);
 
         if (dist < p.r + e.r && p.invuln <= 0 && p.dashTime <= 0) {
           this.damagePlayer(e.type === 'golem' ? 20 : 14);
@@ -584,7 +636,7 @@ export class ChronoSiegeGame implements IGameInstance {
 
         if (e.type === 'golem') {
           e.attackCd -= dt;
-          if (e.attackCd <= 0) {
+          if (e.attackCd <= 0 && dist <= e.detectRange * 1.15) {
             e.attackCd = 1.85;
             for (let k = -1; k <= 1; k++) {
               const a = e.facing + k * 0.28;
@@ -606,14 +658,24 @@ export class ChronoSiegeGame implements IGameInstance {
     // Enemy Projectiles
     for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) {
       const ep = this.enemyProjectiles[i];
+      const prevX = ep.x;
+      const prevY = ep.y;
       ep.life -= dt;
       ep.x += ep.vx * dt;
       ep.y += ep.vy * dt;
       let dead = ep.life <= 0;
       for (const w of this.world.walls) {
-        if (ep.x > w.x && ep.x < w.x + w.w && ep.y > w.y && ep.y < w.y + w.h) {
+        if (segmentIntersectsRect(prevX, prevY, ep.x, ep.y, w)) {
           dead = true;
           break;
+        }
+      }
+      if (!dead) {
+        for (const tr of this.world.trees) {
+          if (Math.hypot(ep.x - tr.x, ep.y - tr.y) < tr.trunkR + ep.r) {
+            dead = true;
+            break;
+          }
         }
       }
       if (!dead && Math.hypot(p.x - ep.x, p.y - ep.y) < p.r + ep.r) {
@@ -716,6 +778,7 @@ export class ChronoSiegeGame implements IGameInstance {
   private damageEnemy(e: SiegeEnemy, idx: number, dmg: number, isBackstab: boolean, color: string): void {
     e.hp -= dmg;
     e.flash = 0.12;
+    e.alerted = true;
     audio.playHit();
     this.fx.spawnText(e.x, e.y - 24, isBackstab ? `${dmg}!` : `${dmg}`, color, isBackstab ? 1.15 : 1);
     this.fx.spawnBurst(e.x, e.y, color, 9, 150);
@@ -895,14 +958,24 @@ export class ChronoSiegeGame implements IGameInstance {
     }
 
     for (const tr of this.world.trees) {
-      const sway = Math.sin(nowSec * 1.4 + tr.x * 0.01) * 2;
-      ctx.fillStyle = 'rgba(15, 42, 26, 0.78)';
+      const sway = Math.sin(nowSec * 1.4 + tr.x * 0.01) * 1.6;
+      // Solid tree trunk hitbox base
+      ctx.fillStyle = '#3b2415';
+      ctx.strokeStyle = '#5c3a21';
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(tr.x + sway, tr.y, tr.r, 0, Math.PI * 2);
+      ctx.arc(tr.x, tr.y, tr.trunkR, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = 'rgba(26, 68, 42, 0.55)';
+      ctx.stroke();
+
+      // Pine canopy overhead
+      ctx.fillStyle = 'rgba(15, 44, 27, 0.84)';
       ctx.beginPath();
-      ctx.arc(tr.x + sway - 3, tr.y - 3, tr.r * 0.62, 0, Math.PI * 2);
+      ctx.arc(tr.x + sway, tr.y - 3, tr.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(26, 72, 44, 0.62)';
+      ctx.beginPath();
+      ctx.arc(tr.x + sway - 3, tr.y - 6, tr.r * 0.62, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -913,7 +986,7 @@ export class ChronoSiegeGame implements IGameInstance {
   }
 
   private drawValleyRadar(ctx: CanvasRenderingContext2D): void {
-    const isMobile = this.viewW <= 860;
+    const isMobile = isMobilePlatform();
     const rx = 58;
     const ry = this.viewH - (isMobile ? 255 : 64);
     const rr = 42;

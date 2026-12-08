@@ -2,6 +2,7 @@ import './ui/styles.css';
 
 import { audio } from './engine/AudioSynth';
 import { HubBackgroundRenderer } from './engine/BackgroundRenderer';
+import { initPlatformDetection } from './engine/Platform';
 import { findGameById, GAME_REGISTRY } from './games/registry';
 import { saveStore } from './storage/SaveStore';
 import { mountGameShell, type GameShellHandle } from './ui/GameShell';
@@ -21,6 +22,7 @@ class AetherArcadeApp {
 
   constructor(root: HTMLElement) {
     this.root = root;
+    initPlatformDetection();
     audio.setMuted(saveStore.isMuted());
 
     this.root.innerHTML = `

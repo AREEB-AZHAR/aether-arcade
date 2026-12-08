@@ -13,8 +13,8 @@
 ### Shared Engine Architecture (`src/engine/` — `AetherEngine`)
 - **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with spiral-of-death clamping, **Hit-Stop freeze frames** (`28–40ms`), and **Chrono-Forge Bullet-Time** scaling.
 - **`Camera.ts`** — Decoupled world-space camera with **Aim-Lead interpolation**, **720p virtual viewport scaling** (consistent tactical field-of-view across phones and desktop monitors), and **exponential spring-damper screen shake**.
-- **`InputManager.ts`** — Unified Keyboard, Mouse, Gamepad API, and auto-activating **Dual Virtual Thumbsticks + Arc Action Buttons** for touch devices.
-- **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect wall sliding, obstacle collision, and line-segment intersections.
+- **`InputManager.ts` & `Platform.ts`** — Startup desktop vs. mobile platform detection (`Capacitor.isNativePlatform()` + media pointer queries) so desktop Web/Windows strictly display keyboard/mouse controls and hide mobile touch controls, while Android/touch screens automatically show dual virtual thumbsticks & action buttons.
+- **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect & circle-vs-circle obstacle collision, and an epsilon-guarded **Slab-Method Ray-AABB Line-of-Sight raycaster** (`segmentIntersectsRect`, `hasLineOfSight`).
 - **`EnemyTileset.ts`** — Pixel-art sprite-sheet loader & animator (`public/assets/enemies-tileset.png`, `32×32` tiles, 10 enemy archetypes × 4 animation frames) with nearest-neighbor scaling (`imageSmoothingEnabled = false`) and pre-baked offscreen **Hit-Flash** & **Frost-Chill** variants.
 - **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Multi-layer parallax worlds (twilit astrolabe observatory, gothic cathedral clockwork gears, astral sky-islands, dusk forest valley), illustrated heroes (**Vaelen**, **Seraphina**, **Kaelen**), and `0.4s` attack telegraph rings.
 - **`ParticleSystem.ts` & `AudioSynth.ts`** — Pooled sparks, shockwave rings, floating damage callouts, and procedural Web Audio sound synthesis.
@@ -81,7 +81,8 @@ aether-arcade/
 │   │   ├── GameLoop.ts               # Fixed 60Hz loop, Hit-Stop & Bullet-Time
 │   │   ├── Camera.ts                 # Aim-Lead, 720p virtual scaling & shake
 │   │   ├── InputManager.ts           # Keyboard, Mouse, Gamepad & Touch sticks
-│   │   ├── Physics.ts                # Platformer & top-down collision utilities
+│   │   ├── Platform.ts               # Startup Desktop vs. Mobile detection
+│   │   ├── Physics.ts                # Platformer, obstacle & Line-of-Sight raycast utilities
 │   │   ├── ParticleSystem.ts         # Sparks, shockwave rings & damage callouts
 │   │   ├── AudioSynth.ts             # Procedural Web Audio synthesizer
 │   │   ├── EnemyTileset.ts           # Pixel-art enemy tileset loader & animator
@@ -166,5 +167,11 @@ npm run android:open
 ---
 
 ## Recent Updates
+- **Enemy AI, Line-of-Sight Combat, Obstacle Hitboxes & Platform Controls:**
+  - Stripped all developer/engine copy from the Home & Menu screens so the in-game UI stays 100% player-facing.
+  - Added startup platform detection (`src/engine/Platform.ts`) to hide mobile touch controls on desktop Web/Windows (showing only desktop control keys) while enabling touch controls on Android/mobile devices.
+  - Added visible enemy detection range rings & aggro-gated combat across all 3 games.
+  - Added solid physical hitboxes for forest tree trunks, explosive barrels, and swept bolt-vs-wall/tree collision in **Chrono-Siege: The Last Bastion**.
+  - Added Slab-Method **Line-of-Sight detection**, ledge-aware player chasing, windup telegraphs, and animated **Halberd Cleave** & **Molten Furnace Slam** attacks for enemies in **Aether-Clock Citadel**.
 - **Enemy Pixel-Art Tileset (`EnemyTileset.ts`):** Replaced all geometric monster shapes with a unified `32×32` animated pixel-art sprite sheet (`public/assets/enemies-tileset.png`) covering all 10 enemy archetypes across the three games and Menu card previews, complete with pre-baked white hit-flash and frost-chill variants.
 - **Unified Cross-Platform Platform (`v1.0.0`):** Shared `AetherEngine`, sculpted Home Screen, flexible fixed-card Menu Grid (`312px × 438px`), unified Pause/Controls Game Shell, and native Web / Windows / Android targets.

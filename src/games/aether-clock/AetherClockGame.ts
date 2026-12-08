@@ -4,9 +4,10 @@ import { Camera } from '../../engine/Camera';
 import { GameLoop } from '../../engine/GameLoop';
 import { InputManager } from '../../engine/InputManager';
 import { ParticleSystem } from '../../engine/ParticleSystem';
-import { movePlatformerBody } from '../../engine/Physics';
+import { hasLineOfSight, movePlatformerBody, segmentIntersectsRect } from '../../engine/Physics';
+import { isMobilePlatform } from '../../engine/Platform';
 import { drawCitadelEnemy, drawSeraphina } from '../../engine/SpriteRenderer';
-import type { GameContext, GameMetadata, IGameInstance, Platform } from '../../engine/types';
+import type { GameContext, GameMetadata, IGameInstance, Platform, Rect } from '../../engine/types';
 
 interface Room {
   x: number;
@@ -30,12 +31,32 @@ interface CitadelEnemy {
   x: number;
   y: number;
   vx: number;
+  patrolSpeed: number;
+  chaseSpeed: number;
+  facing: number;
   minX: number;
   maxX: number;
   hp: number;
   maxHp: number;
   type: 'sentinel' | 'automaton';
   hitFlash: number;
+  detectRange: number;
+  attackRange: number;
+  aiState: 'PATROL' | 'CHASE' | 'WINDUP' | 'ATTACK' | 'COOLDOWN';
+  stateTimer: number;
+  alerted: boolean;
+  loseSightTimer: number;
+  dealtHit: boolean;
+}
+
+interface EnemyOrb {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  dmg: number;
+  life: number;
 }
 
 interface Bullet {
@@ -91,6 +112,8 @@ export class AetherClockGame implements IGameInstance {
 
   private gears: ClockGear[] = [];
   private bullets: Bullet[] = [];
+  private enemyOrbs: EnemyOrb[] = [];
+  private solidWalls: Rect[] = [];
   private timeLeft = 120;
   private over = false;
   private started = false;
@@ -303,16 +326,48 @@ export class AetherClockGame implements IGameInstance {
     if (!this.progression.seals.phase) seals.push({ id: 'phase', name: 'SEAL OF ECLIPSE (PHASE-SHIFT)', x: 0, y: 485, color: '#c084fc' });
     if (!this.progression.seals.kronos) seals.push({ id: 'kronos', name: 'APEX CHRONO-SEAL', x: 0, y: -510, color: '#fbbf24' });
 
+    const makeEnemy = (
+      x: number,
+      y: number,
+      vx: number,
+      minX: number,
+      maxX: number,
+      hp: number,
+      type: 'sentinel' | 'automaton'
+    ): CitadelEnemy => ({
+      x,
+      y,
+      vx,
+      patrolSpeed: Math.abs(vx),
+      chaseSpeed: type === 'automaton' ? 128 : 165,
+      facing: vx >= 0 ? 1 : -1,
+      minX,
+      maxX,
+      hp,
+      maxHp: hp,
+      type,
+      hitFlash: 0,
+      detectRange: type === 'automaton' ? 340 : 295,
+      attackRange: type === 'automaton' ? 185 : 74,
+      aiState: 'PATROL',
+      stateTimer: 0,
+      alerted: false,
+      loseSightTimer: 0,
+      dealtHit: false,
+    });
+
     const enemies: CitadelEnemy[] = [
-      { x: 200, y: 115, vx: 70, minX: 100, maxX: 310, hp: 50, maxHp: 50, type: 'sentinel', hitFlash: 0 },
-      { x: 740, y: 85, vx: 55, minX: 690, maxX: 810, hp: 50, maxHp: 50, type: 'sentinel', hitFlash: 0 },
-      { x: 1260, y: 12, vx: 85, minX: 1160, maxX: 1420, hp: 90, maxHp: 90, type: 'automaton', hitFlash: 0 },
-      { x: -790, y: 115, vx: 75, minX: -930, maxX: -650, hp: 65, maxHp: 65, type: 'sentinel', hitFlash: 0 },
-      { x: -800, y: -492, vx: 65, minX: -930, maxX: -630, hp: 90, maxHp: 90, type: 'automaton', hitFlash: 0 },
-      { x: -240, y: 512, vx: 95, minX: -520, maxX: -40, hp: 80, maxHp: 80, type: 'automaton', hitFlash: 0 },
-      { x: 240, y: 512, vx: -95, minX: 40, maxX: 520, hp: 80, maxHp: 80, type: 'automaton', hitFlash: 0 },
-      { x: 0, y: -482, vx: 75, minX: -120, maxX: 120, hp: 120, maxHp: 120, type: 'automaton', hitFlash: 0 },
+      makeEnemy(200, 115, 70, 96, 330, 50, 'sentinel'),
+      makeEnemy(740, 85, 55, 690, 810, 50, 'sentinel'),
+      makeEnemy(1260, 12, 85, 1155, 1430, 90, 'automaton'),
+      makeEnemy(-790, 115, 75, -940, -640, 65, 'sentinel'),
+      makeEnemy(-800, -492, 65, -940, -615, 90, 'automaton'),
+      makeEnemy(-240, 512, 95, -540, 540, 80, 'automaton'),
+      makeEnemy(240, 512, -95, -540, 540, 80, 'automaton'),
+      makeEnemy(0, -482, 75, -130, 130, 120, 'automaton'),
     ];
+
+    this.solidWalls = platforms.filter((pl) => pl.type !== 'oneway');
 
     const signposts = [
       { x: 265, y: 112, text: 'FOUNDRY (AIR-DASH) ➔', color: '#38bdf8' },
@@ -329,6 +384,7 @@ export class AetherClockGame implements IGameInstance {
     this.timeLeft = 120;
     this.over = false;
     this.bullets = [];
+    this.enemyOrbs = [];
     this.fx.clear();
     this.player = {
       x: 0,
@@ -664,24 +720,168 @@ export class AetherClockGame implements IGameInstance {
       }
     }
 
-    // Enemies
+    // Enemies — Line-of-Sight Detection, Ledge-Aware Chasing & Animated Attacks
     for (let i = this.world.enemies.length - 1; i >= 0; i--) {
       const e = this.world.enemies[i];
       e.hitFlash = Math.max(0, e.hitFlash - dt);
-      e.x += e.vx * dt;
-      if (e.x < e.minX) {
-        e.x = e.minX;
-        e.vx = Math.abs(e.vx);
+      e.stateTimer = Math.max(0, e.stateTimer - dt);
+
+      const dx = p.x - e.x;
+      const dy = p.y - e.y;
+      const dist = Math.hypot(dx, dy);
+      const dirToPlayer = dx >= 0 ? 1 : -1;
+
+      // Line-of-Sight Raycast check (eye-to-center, blocked by solid walls/floors!)
+      const inFacingCone = dirToPlayer === e.facing || dist < 120 || e.alerted;
+      const seesPlayer =
+        dist <= e.detectRange &&
+        inFacingCone &&
+        hasLineOfSight(e.x, e.y - 8, p.x, p.y - 4, this.solidWalls);
+
+      if (seesPlayer) {
+        if (!e.alerted) {
+          e.alerted = true;
+          this.fx.spawnText(e.x, e.y - 42, 'SPOTTED!', '#fde047', 1.05);
+        }
+        e.loseSightTimer = 2.6;
+      } else if (e.alerted) {
+        e.loseSightTimer -= dt;
+        if (e.loseSightTimer <= 0 || dist > e.detectRange * 1.45) {
+          e.alerted = false;
+          e.aiState = 'PATROL';
+        }
       }
-      if (e.x > e.maxX) {
-        e.x = e.maxX;
-        e.vx = -Math.abs(e.vx);
+
+      if (e.aiState === 'PATROL') {
+        if (e.alerted) {
+          e.aiState = 'CHASE';
+        } else {
+          e.x += e.vx * dt;
+          if (e.x <= e.minX) {
+            e.x = e.minX;
+            e.vx = e.patrolSpeed;
+          } else if (e.x >= e.maxX) {
+            e.x = e.maxX;
+            e.vx = -e.patrolSpeed;
+          }
+          e.facing = e.vx >= 0 ? 1 : -1;
+        }
+      } else if (e.aiState === 'CHASE') {
+        e.facing = dirToPlayer;
+        const canStrike =
+          seesPlayer &&
+          dist <= e.attackRange &&
+          Math.abs(dy) < (e.type === 'automaton' ? 120 : 62);
+
+        if (canStrike) {
+          e.aiState = 'WINDUP';
+          e.stateTimer = e.type === 'automaton' ? 0.48 : 0.36;
+          e.dealtHit = false;
+          e.vx = 0;
+        } else if (Math.abs(dx) > 18) {
+          // Follow player smoothly along the enemy's platform ledge
+          const nextX = e.x + dirToPlayer * e.chaseSpeed * dt;
+          if (nextX >= e.minX && nextX <= e.maxX) {
+            e.x = nextX;
+            e.vx = dirToPlayer * e.chaseSpeed;
+          } else {
+            e.vx = 0;
+          }
+        }
+      } else if (e.aiState === 'WINDUP') {
+        e.facing = dirToPlayer;
+        if (e.stateTimer <= 0) {
+          e.aiState = 'ATTACK';
+          e.stateTimer = 0.22;
+          e.dealtHit = false;
+
+          if (e.type === 'sentinel') {
+            // Clockwork Sentinel Lunging Halberd Cleave
+            audio.playRapier();
+            const lungeX = Math.max(e.minX, Math.min(e.maxX, e.x + e.facing * 24));
+            e.x = lungeX;
+            this.fx.spawnDirectionalSparks(
+              e.x + e.facing * 24,
+              e.y - 2,
+              e.facing > 0 ? 0 : Math.PI,
+              1.1,
+              '#fb7185',
+              10,
+              190
+            );
+          } else {
+            // Foundry Automaton Molten Furnace Slam + Ember Orb
+            audio.playExplosion();
+            this.camera.addShake(6);
+            this.fx.spawnRing(e.x + e.facing * 18, e.y + 12, 72, '#f97316', 0.32, 4);
+            this.fx.spawnBurst(e.x + e.facing * 18, e.y + 6, '#fb923c', 14, 190);
+            const aimLen = Math.max(1, dist);
+            this.enemyOrbs.push({
+              x: e.x + e.facing * 18,
+              y: e.y - 4,
+              vx: (dx / aimLen) * 330,
+              vy: (dy / aimLen) * 330 - 35,
+              r: 7,
+              dmg: 16,
+              life: 1.9,
+            });
+          }
+        }
+      } else if (e.aiState === 'ATTACK') {
+        if (!e.dealtHit && p.invuln <= 0 && p.dashTimer <= 0) {
+          const strikeX = e.x + e.facing * (e.type === 'automaton' ? 22 : 34);
+          const strikeRadius = e.type === 'automaton' ? 66 : 56;
+          if (Math.hypot(p.x - strikeX, p.y - e.y) < strikeRadius) {
+            e.dealtHit = true;
+            this.damagePlayer(e.type === 'automaton' ? 22 : 18);
+            p.vx = e.facing * 340;
+            p.vy = -250;
+          }
+        }
+        if (e.stateTimer <= 0) {
+          e.aiState = 'COOLDOWN';
+          e.stateTimer = e.type === 'automaton' ? 0.85 : 0.58;
+        }
+      } else if (e.aiState === 'COOLDOWN') {
+        if (e.stateTimer <= 0) {
+          e.aiState = e.alerted ? 'CHASE' : 'PATROL';
+          if (!e.alerted) e.vx = e.facing * e.patrolSpeed;
+        }
       }
-      if (Math.abs(p.x - e.x) < 28 && Math.abs(p.y - e.y) < 34 && p.invuln <= 0 && p.dashTimer <= 0) {
-        this.damagePlayer(18);
-        p.vx = Math.sign(p.x - e.x || 1) * 320;
-        p.vy = -260;
+
+      // Direct body contact knockback
+      if (Math.abs(p.x - e.x) < 26 && Math.abs(p.y - e.y) < 32 && p.invuln <= 0 && p.dashTimer <= 0) {
+        this.damagePlayer(14);
+        p.vx = Math.sign(p.x - e.x || 1) * 300;
+        p.vy = -240;
       }
+    }
+
+    // Automaton Molten Ember Orbs
+    for (let i = this.enemyOrbs.length - 1; i >= 0; i--) {
+      const orb = this.enemyOrbs[i];
+      const px = orb.x;
+      const py = orb.y;
+      orb.life -= dt;
+      orb.vy += 180 * dt;
+      orb.x += orb.vx * dt;
+      orb.y += orb.vy * dt;
+
+      let remove = orb.life <= 0;
+      for (const w of this.solidWalls) {
+        if (segmentIntersectsRect(px, py, orb.x, orb.y, w)) {
+          remove = true;
+          this.fx.spawnBurst(orb.x, orb.y, '#f97316', 6, 120);
+          break;
+        }
+      }
+      if (!remove && Math.hypot(p.x - orb.x, p.y - orb.y) < 22) {
+        if (p.invuln <= 0 && p.dashTimer <= 0) {
+          this.damagePlayer(orb.dmg);
+        }
+        remove = true;
+      }
+      if (remove) this.enemyOrbs.splice(i, 1);
     }
 
     // Bullets
@@ -724,6 +924,9 @@ export class AetherClockGame implements IGameInstance {
   private damageEnemy(e: CitadelEnemy, idx: number, dmg: number): void {
     e.hp -= dmg;
     e.hitFlash = 0.12;
+    e.alerted = true;
+    e.loseSightTimer = 3.0;
+    if (e.aiState === 'PATROL') e.aiState = 'CHASE';
     audio.playHit();
     this.fx.spawnText(e.x, e.y - 26, `-${dmg}`, '#fbbf24');
     this.fx.spawnBurst(e.x, e.y, '#f97316', 10, 165);
@@ -879,13 +1082,27 @@ export class AetherClockGame implements IGameInstance {
       this.player
     );
 
-    // 7. Musket Slugs
+    // 7. Musket Slugs & Automaton Molten Ember Orbs
     for (const b of this.bullets) {
       ctx.fillStyle = '#fef08a';
       ctx.shadowColor = '#f59e0b';
       ctx.shadowBlur = 10;
       ctx.beginPath();
       ctx.arc(b.x, b.y, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    for (const orb of this.enemyOrbs) {
+      ctx.fillStyle = '#fb923c';
+      ctx.shadowColor = '#ea580c';
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(orb.x, orb.y, orb.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(orb.x, orb.y, orb.r * 0.48, 0, Math.PI * 2);
       ctx.fill();
       ctx.shadowBlur = 0;
     }
@@ -899,7 +1116,7 @@ export class AetherClockGame implements IGameInstance {
   private renderMinimap(): void {
     const mini = this.gctx.hudRoot.querySelector<HTMLCanvasElement>('#ac-minimap');
     const card = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-minimap-card');
-    if (card) card.style.bottom = this.viewW <= 860 ? '146px' : '14px';
+    if (card) card.style.bottom = isMobilePlatform() ? '146px' : '14px';
     if (!mini) return;
     const mctx = mini.getContext('2d');
     if (!mctx) return;

@@ -24,15 +24,11 @@ export function renderHomeScreen(root: HTMLElement, cb: HomeScreenCallbacks): vo
           </div>
           <div>
             <div class="brand-title">AETHER ARCADE</div>
-            <div class="brand-sub">Unified Cross-Platform Engine</div>
+            <div class="brand-sub">Chronicles of the Shattered Realms</div>
           </div>
         </div>
         <div class="topbar-actions">
-          <div class="platform-pill">
-            <span class="pulse-dot"></span>
-            <span>Web &bull; Windows &bull; Android</span>
-          </div>
-          <button class="btn btn-glass btn-sm" id="home-menu-top-btn">Library</button>
+          <button class="btn btn-glass btn-sm" id="home-menu-top-btn">Games</button>
           <button class="btn btn-glass icon-btn" id="home-audio-btn" title="Toggle Sound">
             ${muted ? '🔇' : '🔊'}
           </button>
@@ -42,13 +38,13 @@ export function renderHomeScreen(root: HTMLElement, cb: HomeScreenCallbacks): vo
       <main class="home-hero">
         <div class="hero-kicker">
           <span>✦</span>
-          <span>AetherEngine v1.0 &bull; ${cb.games.length} Playable Worlds${totalWins > 0 ? ` &bull; ${totalWins} Victories` : ''}</span>
+          <span>${cb.games.length} Playable Realms${totalWins > 0 ? ` &bull; ${totalWins} Victories` : ''}</span>
         </div>
 
-        <h1 class="hero-heading">One Platform.<br/>Every Realm.</h1>
+        <h1 class="hero-heading">Three Realms.<br/>One Legend.</h1>
 
         <p class="hero-lead">
-          Play handcrafted action-RPGs and time-loop adventures powered by a single reusable game engine—engineered for crisp 60 FPS gameplay across <strong>Web browsers</strong>, <strong>Windows desktops</strong>, and <strong>Android touchscreens</strong>.
+          Forge arcane spells across drifting sky-islands, race a collapsing clockwork cathedral, and reclaim a besieged valley with a single enchanted tether-bolt.
         </p>
 
         <div class="hero-cta-row">
@@ -66,22 +62,17 @@ export function renderHomeScreen(root: HTMLElement, cb: HomeScreenCallbacks): vo
           }
         </div>
 
-        <section class="hero-pillars" aria-label="Platform Capabilities">
-          <div class="pillar-card">
-            <div class="pillar-icon">⚙️</div>
-            <div class="pillar-title">Shared AetherEngine Core</div>
-            <div class="pillar-desc">Fixed 60Hz physics, hit-stop freeze frames, aim-lead camera scaling, pooled FX &amp; procedural audio shared across every game.</div>
-          </div>
-          <div class="pillar-card">
-            <div class="pillar-icon">📱</div>
-            <div class="pillar-title">Web, Windows &amp; Android</div>
-            <div class="pillar-desc">Unified keyboard, mouse, gamepad, and auto-activating twin-stick touch controls built from one TypeScript codebase.</div>
-          </div>
-          <div class="pillar-card">
-            <div class="pillar-icon">🎨</div>
-            <div class="pillar-title">Custom Procedural Art</div>
-            <div class="pillar-desc">Bespoke parallax worlds, animated cloaked heroes, elemental telegraph rings, and zero-bloat vector rendering.</div>
-          </div>
+        <section class="hero-pillars" aria-label="Featured Realms">
+          ${cb.games
+            .map(
+              (g) => `
+              <button class="pillar-card" data-home-play="${g.meta.id}" style="cursor:pointer;font-family:inherit;border-color:color-mix(in srgb, ${g.meta.accentColor} 35%, rgba(148,163,184,0.2));">
+                <div class="pillar-title" style="color:${g.meta.accentColor};">${g.meta.title}</div>
+                <div style="font-size:11px;font-weight:700;color:#fde68a;margin-bottom:6px;">${g.meta.heroName} &bull; ${g.meta.heroRole}</div>
+                <div class="pillar-desc">${g.meta.subtitle}</div>
+              </button>`
+            )
+            .join('')}
         </section>
       </main>
     </div>
@@ -114,5 +105,15 @@ export function renderHomeScreen(root: HTMLElement, cb: HomeScreenCallbacks): vo
   audioBtn?.addEventListener('click', () => {
     cb.onToggleAudio();
     if (audioBtn) audioBtn.textContent = audio.isMuted() ? '🔇' : '🔊';
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-home-play]').forEach((card) => {
+    card.addEventListener('mouseenter', () => audio.playUiHover());
+    card.addEventListener('click', () => {
+      const id = card.dataset.homePlay;
+      if (!id) return;
+      audio.playLaunch();
+      cb.onQuickPlay(id);
+    });
   });
 }

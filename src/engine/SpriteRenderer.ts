@@ -44,6 +44,32 @@ export function drawTelegraphRing(
 }
 
 /**
+ * Subtle diegetic detection/aggro range ring around an enemy.
+ * Soft & translucent while idle; shifts to bright alert amber/crimson when engaged!
+ */
+export function drawDetectionRange(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  range: number,
+  alerted: boolean,
+  idleColor = '#94a3b8'
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, range, 0, Math.PI * 2);
+  ctx.fillStyle = alerted ? 'rgba(244, 63, 94, 0.045)' : 'rgba(148, 163, 184, 0.02)';
+  ctx.fill();
+  ctx.strokeStyle = alerted ? 'rgba(251, 113, 133, 0.36)' : idleColor;
+  ctx.globalAlpha = alerted ? 0.72 : 0.16;
+  ctx.lineWidth = alerted ? 1.8 : 1.25;
+  ctx.setLineDash(alerted ? [10, 6] : [6, 10]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+/**
  * GAME 1 HERO: Vaelen, Oathbound Arcanist (Runeslinger)
  */
 export function drawVaelen(
@@ -397,7 +423,7 @@ export function drawKaelen(
 
 /**
  * GAME 1 ENEMIES: Rift Swarmer, Cinder Knight, Aegis Construct, Shrine Warden, Arch-Runesmith
- * Rendered using the unified pixel-art EnemyTileset sprite sheet.
+ * Rendered using the unified pixel-art EnemyTileset sprite sheet with visible detection range ring.
  */
 export function drawRuneslingerEnemy(
   ctx: CanvasRenderingContext2D,
@@ -413,14 +439,18 @@ export function drawRuneslingerEnemy(
     chillTimer: number;
     hitFlash: number;
     attackCd: number;
+    detectRange: number;
+    alerted: boolean;
   },
   elColor: string,
   nowSec: number
 ): void {
+  // Visible enemy detection/attack radius
+  drawDetectionRange(ctx, e.x, e.y, e.detectRange, e.alerted, elColor);
   drawDropShadow(ctx, e.x, e.y + e.radius * 0.88, e.radius * 0.95, e.radius * 0.45);
 
-  // Attack Telegraph Ring (0.4s before firing!)
-  if (e.attackCd > 0 && e.attackCd < 0.42) {
+  // Attack Telegraph Ring (0.4s before firing while alerted!)
+  if (e.alerted && e.attackCd > 0 && e.attackCd < 0.42) {
     drawTelegraphRing(ctx, e.x, e.y, e.radius + 20, 1 - e.attackCd / 0.42, elColor);
   }
 
@@ -492,7 +522,8 @@ export function drawRuneslingerEnemy(
 
 /**
  * GAME 2 ENEMIES: Clockwork Sentinel & Foundry Automaton
- * Rendered using the unified pixel-art EnemyTileset sprite sheet.
+ * Rendered using the unified pixel-art EnemyTileset sprite sheet with Line-of-Sight vision cone,
+ * detection radius ring, windup telegraph, and animated Halberd Cleave / Furnace Slam strikes!
  */
 export function drawCitadelEnemy(
   ctx: CanvasRenderingContext2D,
@@ -500,23 +531,61 @@ export function drawCitadelEnemy(
     x: number;
     y: number;
     vx: number;
+    facing: number;
     hp: number;
     maxHp: number;
     type: 'sentinel' | 'automaton';
     hitFlash: number;
+    detectRange: number;
+    aiState: 'PATROL' | 'CHASE' | 'WINDUP' | 'ATTACK' | 'COOLDOWN';
+    stateTimer: number;
+    alerted: boolean;
   },
   nowSec: number
 ): void {
   const isHeavy = e.type === 'automaton';
   const spriteSize = isHeavy ? 60 : 50;
-  const flipX = e.vx < 0;
+  const dir = e.facing >= 0 ? 1 : -1;
+  const flipX = dir < 0;
 
+  // 1. Subtle Detection Range Ring + Directional Line-of-Sight Vision Cone
+  drawDetectionRange(ctx, e.x, e.y, e.detectRange, e.alerted, isHeavy ? '#f59e0b' : '#fb7185');
+
+  ctx.save();
+  ctx.translate(e.x, e.y - 6);
+  const coneAngle = dir > 0 ? 0 : Math.PI;
+  const coneSpread = 0.36;
+  const coneGrad = ctx.createRadialGradient(0, 0, 8, 0, 0, e.detectRange * 0.85);
+  coneGrad.addColorStop(0, e.alerted ? 'rgba(244, 63, 94, 0.22)' : 'rgba(251, 191, 36, 0.13)');
+  coneGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = coneGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.arc(0, 0, e.detectRange * 0.85, coneAngle - coneSpread, coneAngle + coneSpread);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Windup Telegraph Ring & Recoil Stance
+  let offsetX = 0;
+  let offsetY = 0;
+  if (e.aiState === 'WINDUP') {
+    const prog = Math.max(0, Math.min(1, 1 - e.stateTimer / (isHeavy ? 0.48 : 0.36)));
+    drawTelegraphRing(ctx, e.x, e.y, isHeavy ? 56 : 44, prog, isHeavy ? '#f97316' : '#fb7185');
+    offsetX = -dir * prog * 7; // Pull back before lunge!
+    offsetY = isHeavy ? -prog * 6 : 0;
+  } else if (e.aiState === 'ATTACK') {
+    const prog = Math.max(0, Math.min(1, 1 - e.stateTimer / 0.2));
+    offsetX = dir * (1 - prog) * (isHeavy ? 12 : 16); // Forward strike lunge!
+  }
+
+  const fps = e.aiState === 'CHASE' ? 11 : e.aiState === 'ATTACK' ? 14 : isHeavy ? 5.5 : 7.5;
   const drawn = enemyTileset.draw(ctx, isHeavy ? 'automaton' : 'sentinel', {
-    x: e.x,
-    y: e.y - 4,
+    x: e.x + offsetX,
+    y: e.y - 4 + offsetY,
     size: spriteSize,
     timeSec: nowSec,
-    fps: isHeavy ? 5.5 : 7.5,
+    fps,
     phaseOffset: e.x * 0.02,
     flipX,
     hitFlash: e.hitFlash > 0,
@@ -527,9 +596,65 @@ export function drawCitadelEnemy(
     ctx.fillRect(e.x - 14, e.y - 20, 28, 40);
   }
 
-  // HP Bar
+  // 3. Animated Attack FX (Halberd Cleave Arc OR Furnace Ground Slam!)
+  if (e.aiState === 'ATTACK') {
+    const prog = Math.max(0, Math.min(1, 1 - e.stateTimer / 0.22));
+    ctx.save();
+    ctx.translate(e.x + offsetX, e.y);
+    if (isHeavy) {
+      // Foundry Automaton Molten Furnace Slam Shockwave
+      ctx.strokeStyle = '#fb923c';
+      ctx.shadowColor = '#f97316';
+      ctx.shadowBlur = 16;
+      ctx.lineWidth = 6 * (1 - prog * 0.5);
+      ctx.beginPath();
+      ctx.arc(dir * 18, 12, 22 + prog * 42, Math.PI, 0);
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(251, 146, 60, ${0.35 * (1 - prog)})`;
+      ctx.beginPath();
+      ctx.ellipse(dir * 18, 18, 30 + prog * 36, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Clockwork Sentinel Sweeping Halberd Cleave Arc
+      ctx.strokeStyle = '#fef08a';
+      ctx.shadowColor = '#fb7185';
+      ctx.shadowBlur = 14;
+      ctx.lineWidth = 6.5 * (1 - prog * 0.45);
+      ctx.beginPath();
+      ctx.arc(
+        dir * 14,
+        -2,
+        48,
+        dir > 0 ? -1.15 : Math.PI - 1.15,
+        dir > 0 ? 1.05 : Math.PI + 1.05
+      );
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(
+        dir * 14,
+        -2,
+        36,
+        dir > 0 ? -0.95 : Math.PI - 0.95,
+        dir > 0 ? 0.9 : Math.PI + 0.9
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 4. Alert Exclamation Badge + HP Bar
   const bw = isHeavy ? 46 : 36;
   const barY = e.y - spriteSize * 0.56 - 6;
+  if (e.alerted) {
+    ctx.font = '900 13px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = e.aiState === 'WINDUP' || e.aiState === 'ATTACK' ? '#fb7185' : '#fde047';
+    ctx.fillText('!', e.x, barY - 6);
+  }
   ctx.fillStyle = 'rgba(10, 8, 20, 0.9)';
   ctx.fillRect(e.x - bw / 2, barY, bw, 4.5);
   ctx.fillStyle = isHeavy ? '#f59e0b' : '#ef4444';
@@ -538,7 +663,7 @@ export function drawCitadelEnemy(
 
 /**
  * GAME 3 ENEMIES: Valley Raider, Iron Bulwark Knight, Siege Golem Boss
- * Rendered using the unified pixel-art EnemyTileset sprite sheet.
+ * Rendered using the unified pixel-art EnemyTileset sprite sheet with visible detection range ring.
  */
 export function drawSiegeEnemy(
   ctx: CanvasRenderingContext2D,
@@ -552,12 +677,15 @@ export function drawSiegeEnemy(
     facing: number;
     attackCd: number;
     flash: number;
+    detectRange: number;
+    alerted: boolean;
   },
   nowSec = performance.now() / 1000
 ): void {
+  drawDetectionRange(ctx, e.x, e.y, e.detectRange, e.alerted, e.type === 'golem' ? '#f59e0b' : '#94a3b8');
   drawDropShadow(ctx, e.x, e.y + e.r * 0.85, e.r * 0.98, e.r * 0.48);
 
-  if (e.type === 'golem' && e.attackCd > 0 && e.attackCd < 0.45) {
+  if (e.alerted && e.type === 'golem' && e.attackCd > 0 && e.attackCd < 0.45) {
     drawTelegraphRing(ctx, e.x, e.y, e.r + 24, 1 - e.attackCd / 0.45, '#f97316');
   }
 

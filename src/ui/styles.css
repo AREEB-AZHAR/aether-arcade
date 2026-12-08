@@ -856,11 +856,28 @@ html, body, #app {
   gap: 10px;
 }
 
-/* Responsive Media Rules */
-@media (pointer: coarse), (max-width: 860px) {
-  .touch-stick, .touch-btn { display: flex; }
-  .controls-legend { display: none !important; }
-  .platform-pill { display: none; }
+/* Platform-Gated Controls: Desktop shows keys only; Mobile shows touch controls only */
+:root[data-platform='desktop'] .shell-touch-root,
+:root[data-platform='desktop'] .touch-stick,
+:root[data-platform='desktop'] .touch-btn {
+  display: none !important;
+}
+
+:root[data-platform='desktop'] .controls-legend {
+  display: block !important;
+}
+
+:root[data-platform='mobile'] .touch-stick,
+:root[data-platform='mobile'] .touch-btn {
+  display: flex !important;
+}
+
+:root[data-platform='mobile'] .controls-legend {
+  display: none !important;
+}
+
+/* Responsive Layout Rules (Screen Size Only — Never Overrides Platform Controls) */
+@media (max-width: 860px) {
   .hud-top-row {
     display: flex;
     flex-wrap: wrap;

@@ -5,6 +5,7 @@ import { GameLoop } from '../../engine/GameLoop';
 import { InputManager } from '../../engine/InputManager';
 import { ParticleSystem } from '../../engine/ParticleSystem';
 import { distToSegment, resolveCircleObstacles } from '../../engine/Physics';
+import { isMobilePlatform } from '../../engine/Platform';
 import { drawRuneslingerEnemy, drawVaelen } from '../../engine/SpriteRenderer';
 import type { Circle, GameContext, GameMetadata, IGameInstance } from '../../engine/types';
 
@@ -78,6 +79,8 @@ interface Enemy {
   phaseTimer: number;
   chillTimer: number;
   hitFlash: number;
+  detectRange: number;
+  alerted: boolean;
 }
 
 interface Projectile {
@@ -109,10 +112,10 @@ export const RUNESLINGER_META: GameMetadata = {
     'Traverse floating sky-islands across radiant light-bridges. Forge 3-slot elemental spells mid-fight in Chrono-Forge bullet-time and slay the Arch-Runesmith.',
   highlights: ['3-Slot Spell Forge', 'Bullet-Time Swap', 'Procedural Isles'],
   controls: [
-    { keys: 'W A S D / Left Stick', action: 'Strafe across floating islands' },
-    { keys: 'Mouse / Right Stick', action: 'Aim & fire compiled spell wand' },
-    { keys: 'Space / Dash', action: 'Aether Dash with i-frames' },
-    { keys: '1 • 2 • 3 / Tap Cards', action: 'Swap Core, Form & Catalyst (25% Slow-Mo)' },
+    { keys: 'W A S D', action: 'Strafe across floating islands' },
+    { keys: 'Mouse Aim & Click', action: 'Aim & fire compiled spell wand' },
+    { keys: 'Space', action: 'Aether Dash with invulnerability frames' },
+    { keys: '1 • 2 • 3', action: 'Swap Core, Form & Catalyst (25% Slow-Mo)' },
   ],
   platforms: ['Web', 'Windows', 'Android'],
 };
@@ -449,6 +452,8 @@ export class RuneslingerGame implements IGameInstance {
           phaseTimer: 0,
           chillTimer: 0,
           hitFlash: 0,
+          detectRange: 340,
+          alerted: false,
         });
         for (let k = 0; k < 2; k++) {
           const a = k * Math.PI + 0.5;
@@ -469,6 +474,8 @@ export class RuneslingerGame implements IGameInstance {
             phaseTimer: 0,
             chillTimer: 0,
             hitFlash: 0,
+            detectRange: 270,
+            alerted: false,
           });
         }
       } else if (isl.role === 'ARENA') {
@@ -491,6 +498,8 @@ export class RuneslingerGame implements IGameInstance {
             phaseTimer: 0,
             chillTimer: 0,
             hitFlash: 0,
+            detectRange: k === 0 ? 280 : 250,
+            alerted: false,
           });
         }
       } else if (isl.role === 'BOSS') {
@@ -511,6 +520,8 @@ export class RuneslingerGame implements IGameInstance {
           phaseTimer: 6.5,
           chillTimer: 0,
           hitFlash: 0,
+          detectRange: 420,
+          alerted: false,
         });
       }
     }
@@ -738,7 +749,15 @@ export class RuneslingerGame implements IGameInstance {
       const dy = p.y - e.y;
       const dist = Math.hypot(dx, dy);
 
-      if (dist < 580) {
+      const inRange = dist <= e.detectRange;
+      if (inRange && !e.alerted) {
+        e.alerted = true;
+        this.fx.spawnText(e.x, e.y - e.radius - 24, '!', '#fde047', 1.15);
+      } else if (!inRange && e.alerted && dist > e.detectRange * 1.2) {
+        e.alerted = false;
+      }
+
+      if (e.alerted) {
         e.facing = Math.atan2(dy, dx);
         const stopDist = e.type === 'WARDEN' || e.type === 'BOSS' ? 190 : 38;
         if (dist > stopDist && dist > 1) {
@@ -757,7 +776,7 @@ export class RuneslingerGame implements IGameInstance {
         }
 
         e.attackCd -= dt * speedMult;
-        if (e.attackCd <= 0) {
+        if (e.attackCd <= 0 && dist <= e.detectRange * 1.1) {
           this.fireEnemyPattern(e, Math.atan2(dy, dx));
         }
 
@@ -954,6 +973,7 @@ export class RuneslingerGame implements IGameInstance {
     const finalDmg = Math.round(pr.dmg * elMult * shieldMult);
     e.hp -= finalDmg;
     e.hitFlash = 0.12;
+    e.alerted = true;
     if (pr.element === 'FROST') e.chillTimer = 2.5;
     audio.playHit();
 
@@ -1133,7 +1153,7 @@ export class RuneslingerGame implements IGameInstance {
   }
 
   private drawMiniRadar(ctx: CanvasRenderingContext2D): void {
-    const isMobile = this.viewW <= 860;
+    const isMobile = isMobilePlatform();
     const rx = 58;
     const ry = this.viewH - (isMobile ? 255 : 64);
     const rr = 42;
