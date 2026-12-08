@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.vite/
+src-tauri/target/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+.idea/
+*.iml

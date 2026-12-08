@@ -1,0 +1,966 @@
+import { audio } from '../../engine/AudioSynth';
+import { drawCitadelBackdrop, type ClockGear } from '../../engine/BackgroundRenderer';
+import { Camera } from '../../engine/Camera';
+import { GameLoop } from '../../engine/GameLoop';
+import { InputManager } from '../../engine/InputManager';
+import { ParticleSystem } from '../../engine/ParticleSystem';
+import { movePlatformerBody } from '../../engine/Physics';
+import { drawCitadelEnemy, drawSeraphina } from '../../engine/SpriteRenderer';
+import type { GameContext, GameMetadata, IGameInstance, Platform } from '../../engine/types';
+
+interface Room {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  bg: string;
+  border: string;
+  name: string;
+}
+
+interface SealItem {
+  id: 'dash' | 'wall' | 'phase' | 'kronos';
+  name: string;
+  x: number;
+  y: number;
+  color: string;
+}
+
+interface CitadelEnemy {
+  x: number;
+  y: number;
+  vx: number;
+  minX: number;
+  maxX: number;
+  hp: number;
+  maxHp: number;
+  type: 'sentinel' | 'automaton';
+  hitFlash: number;
+}
+
+interface Bullet {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+}
+
+export const AETHER_CLOCK_META: GameMetadata = {
+  id: 'aether-clock',
+  title: 'Aether-Clock Citadel',
+  subtitle: '120-Second Time-Loop Metroidvania',
+  genre: 'Metroidvania',
+  heroName: 'Seraphina',
+  heroRole: 'Chrono-Dragoon',
+  accentColor: '#fbbf24',
+  secondaryColor: '#c084fc',
+  description:
+    'Explore a collapsing clockwork cathedral in 120 seconds. Master flintlock recoil-jumps and rapier shell-siphoning to unlock permanent traversal Seals across loops.',
+  highlights: ['Flintlock Recoil-Jump', '4 Persistent Seals', '5 Interconnected Wings'],
+  controls: [
+    { keys: 'A D / Left-Right', action: 'Run & steer aerial momentum' },
+    { keys: 'W / Space / S', action: 'Variable Jump & Drop through Brass Grates' },
+    { keys: 'Left Click / Right Click', action: 'Flintlock Recoil-Shot & Rapier Shell-Siphon' },
+    { keys: 'Shift / R', action: 'Air-Dash / Phase-Shift & Manual Time Rewind' },
+  ],
+  platforms: ['Web', 'Windows', 'Android'],
+};
+
+export class AetherClockGame implements IGameInstance {
+  private gctx: GameContext;
+  private loop: GameLoop;
+  private camera = new Camera(720);
+  private input: InputManager;
+  private fx = new ParticleSystem();
+  private viewW = window.innerWidth;
+  private viewH = window.innerHeight;
+
+  private progression = {
+    loopCount: 1,
+    seals: { dash: false, wall: false, phase: false, kronos: false },
+  };
+
+  private world!: {
+    platforms: Platform[];
+    rooms: Room[];
+    seals: SealItem[];
+    enemies: CitadelEnemy[];
+    signposts: Array<{ x: number; y: number; text: string; color: string }>;
+  };
+
+  private gears: ClockGear[] = [];
+  private bullets: Bullet[] = [];
+  private timeLeft = 120;
+  private over = false;
+  private started = false;
+  private gateWarnCd = 0;
+
+  private player = {
+    x: 0,
+    y: 70,
+    w: 26,
+    h: 42,
+    vx: 0,
+    vy: 0,
+    facing: 1,
+    aimX: 1,
+    aimY: 0,
+    onGround: false,
+    onWall: 0,
+    coyoteTimer: 0,
+    jumpBuffer: 0,
+    hp: 100,
+    maxHp: 100,
+    shells: 3,
+    maxShells: 3,
+    reloadTimer: 0,
+    dashCd: 0,
+    dashTimer: 0,
+    phaseTimer: 0,
+    dropThroughTimer: 0,
+    slashTimer: 0,
+    slashCd: 0,
+    invuln: 0,
+  };
+
+  constructor(context: GameContext) {
+    this.gctx = context;
+    this.input = new InputManager(context.canvas);
+    this.loop = new GameLoop(
+      (dt) => this.step(dt),
+      (nowSec) => this.render(nowSec)
+    );
+    this.mountHud();
+    this.setupInputs();
+    this.initLoopState();
+    this.showModal('INTRO');
+  }
+
+  private mountHud(): void {
+    this.gctx.hudRoot.innerHTML = `
+      <div class="hud-top-row">
+        <div class="hud-panel stat-bars" style="border-color:rgba(217,119,6,0.4);">
+          <div class="stat-row">
+            <span class="stat-label" style="color:#fca5a5;">VITAL</span>
+            <div class="stat-track"><div id="ac-hp" class="stat-fill" style="width:100%;background:linear-gradient(90deg,#dc2626,#f97316);"></div></div>
+          </div>
+          <div class="stat-row">
+            <span class="stat-label" style="color:#fde047;">SHELLS</span>
+            <div class="stat-track"><div id="ac-ammo" class="stat-fill" style="width:100%;background:linear-gradient(90deg,#f59e0b,#fde047);"></div></div>
+          </div>
+        </div>
+
+        <div class="hud-panel objective-panel" style="border-color:rgba(245,158,11,0.42);">
+          <div id="ac-loop-label" style="font-size:10px;font-weight:800;letter-spacing:0.12em;color:#fbbf24;">TIME LOOP #1 &bull; SEALS PERSIST</div>
+          <div id="ac-timer" style="font-family:'Cinzel',serif;font-size:24px;font-weight:900;color:#fef3c7;line-height:1.1;">120.0s</div>
+          <div style="display:flex;justify-content:center;gap:5px;margin-top:5px;flex-wrap:wrap;">
+            <span id="ac-b-dash" class="mini-tag" style="opacity:0.45;">AIR-DASH</span>
+            <span id="ac-b-wall" class="mini-tag" style="opacity:0.45;">WALL-CLING</span>
+            <span id="ac-b-phase" class="mini-tag" style="opacity:0.45;">PHASE</span>
+            <span id="ac-b-kronos" class="mini-tag" style="opacity:0.45;">APEX</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="ac-wing" style="position:fixed;top:98px;left:50%;transform:translateX(-50%);font-family:'Cinzel',serif;font-size:12px;font-weight:900;letter-spacing:0.14em;color:#fde68a;background:rgba(16,14,28,0.78);border:1px solid rgba(245,158,11,0.3);padding:4px 14px;border-radius:999px;">
+        GRAND NAVE — CENTRAL SANCTUM
+      </div>
+
+      <div class="hud-panel controls-legend">
+        <div><kbd>A D</kbd> Run &nbsp;|&nbsp; <kbd>W / Space</kbd> Jump &nbsp;|&nbsp; <kbd>S</kbd> Drop</div>
+        <div><kbd>L-Click</kbd> Flintlock Recoil &nbsp;|&nbsp; <kbd>R-Click / E</kbd> Rapier</div>
+        <div><kbd>Shift</kbd> Dash / Phase &nbsp;|&nbsp; <kbd>R</kbd> Rewind Loop</div>
+      </div>
+
+      <div id="ac-minimap-card" class="hud-panel" style="position:fixed;bottom:14px;left:14px;padding:7px;border-color:rgba(217,119,6,0.38);">
+        <div style="font-size:9px;font-weight:800;letter-spacing:0.1em;color:#fbbf24;text-align:center;margin-bottom:4px;">CITADEL MAP</div>
+        <canvas id="ac-minimap" width="176" height="108" style="display:block;"></canvas>
+      </div>
+
+      <div id="ac-modal" class="game-modal-overlay" style="display:none;"></div>
+    `;
+
+    this.gctx.touchRoot.innerHTML = `
+      <button id="ac-t-left" class="touch-btn" style="bottom:18px;left:16px;">◀</button>
+      <button id="ac-t-right" class="touch-btn" style="bottom:18px;left:88px;">▶</button>
+      <button id="ac-t-drop" class="touch-btn" style="bottom:88px;left:52px;height:46px;">DROP</button>
+      <button id="ac-t-slash" class="touch-btn" style="bottom:18px;right:214px;border-color:#fef08a;">RAPIER</button>
+      <button id="ac-t-shoot" class="touch-btn" style="bottom:18px;right:146px;border-color:#f59e0b;">MUSKET</button>
+      <button id="ac-t-dash" class="touch-btn" style="bottom:18px;right:78px;border-color:#38bdf8;">DASH</button>
+      <button id="ac-t-jump" class="touch-btn" style="bottom:18px;right:12px;border-color:#34d399;">JUMP</button>
+    `;
+  }
+
+  private setupInputs(): void {
+    this.input.onKeyDown((k) => {
+      if (!this.started || this.over || this.loop.isPaused()) return;
+      if (k === 'w' || k === ' ' || k === 'arrowup') this.bufferJump();
+      if (k === 's' || k === 'arrowdown') this.player.dropThroughTimer = 0.22;
+      if (k === 'shift') this.triggerDashOrPhase();
+      if (k === 'e') this.triggerRapierSlash();
+      if (k === 'r') this.triggerLoopCollapse('TIME');
+    });
+
+    this.input.onKeyUp((k) => {
+      if ((k === 'w' || k === ' ' || k === 'arrowup') && this.player.vy < -180) {
+        this.player.vy *= 0.55;
+      }
+    });
+
+    this.input.onMouseDown((btn) => {
+      if (!this.started || this.over || this.loop.isPaused()) return;
+      if (btn === 0) this.fireFlintlock();
+      if (btn === 2) this.triggerRapierSlash();
+    });
+
+    const left = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-left');
+    const right = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-right');
+    const drop = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-drop');
+    const slash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-slash');
+    const shoot = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-shoot');
+    const dash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-dash');
+    const jump = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-jump');
+
+    if (left) this.input.bindHoldButton(left, 'a');
+    if (right) this.input.bindHoldButton(right, 'd');
+    if (drop) this.input.bindTapButton(drop, () => { this.player.dropThroughTimer = 0.24; });
+    if (slash) this.input.bindTapButton(slash, () => this.triggerRapierSlash());
+    if (shoot) this.input.bindTapButton(shoot, () => this.fireFlintlock());
+    if (dash) this.input.bindTapButton(dash, () => this.triggerDashOrPhase());
+    if (jump) this.input.bindTapButton(jump, () => this.bufferJump());
+  }
+
+  private buildWorld(): void {
+    const platforms: Platform[] = [
+      // Outer Castle Perimeter
+      { x: -1020, y: -680, w: 2540, h: 48, type: 'stone' },
+      { x: -1020, y: -680, w: 52, h: 1260, type: 'stone' },
+      { x: 1468, y: -680, w: 52, h: 1260, type: 'stone' },
+      { x: -1020, y: 540, w: 2540, h: 56, type: 'stone' },
+
+      // Grand Nave
+      { x: -360, y: 140, w: 280, h: 36, type: 'stone' },
+      { x: 80, y: 140, w: 280, h: 36, type: 'stone' },
+      { x: -80, y: 140, w: 160, h: 16, type: 'oneway' },
+      { x: -360, y: -260, w: 40, h: 250, type: 'stone' },
+      { x: 320, y: -260, w: 40, h: 250, type: 'stone' },
+      { x: -240, y: 30, w: 140, h: 16, type: 'oneway' },
+      { x: 100, y: 30, w: 140, h: 16, type: 'oneway' },
+      { x: -110, y: -75, w: 220, h: 18, type: 'oneway' },
+      { x: -270, y: -175, w: 150, h: 18, type: 'oneway' },
+      { x: 120, y: -175, w: 150, h: 18, type: 'oneway' },
+
+      // East Wing: Foundry
+      { x: 360, y: 140, w: 240, h: 36, type: 'bridge' },
+      { x: 360, y: -260, w: 1108, h: 32, type: 'stone' },
+      { x: 680, y: 110, w: 140, h: 20, type: 'bridge' },
+      { x: 910, y: 75, w: 140, h: 20, type: 'bridge' },
+      { x: 1140, y: 40, w: 328, h: 36, type: 'stone' },
+      { x: 1180, y: -85, w: 220, h: 16, type: 'oneway' },
+      { x: 600, y: 176, w: 40, h: 364, type: 'stone' },
+      { x: 1140, y: 76, w: 40, h: 464, type: 'stone' },
+
+      // West Wing: Belfry
+      { x: -620, y: 140, w: 260, h: 36, type: 'bridge' },
+      { x: -968, y: 140, w: 348, h: 36, type: 'stone' },
+      { x: -620, y: 176, w: 40, h: 364, type: 'stone' },
+      { x: -620, y: -420, w: 36, h: 420, type: 'stone' },
+      { x: -968, y: 15, w: 130, h: 16, type: 'oneway' },
+      { x: -750, y: -105, w: 130, h: 16, type: 'oneway' },
+      { x: -968, y: -225, w: 130, h: 16, type: 'oneway' },
+      { x: -750, y: -345, w: 130, h: 16, type: 'oneway' },
+      { x: -968, y: -465, w: 384, h: 28, type: 'stone' },
+
+      // Sunken Crypt
+      { x: -260, y: 270, w: 160, h: 16, type: 'oneway' },
+      { x: 100, y: 270, w: 160, h: 16, type: 'oneway' },
+      { x: -90, y: 395, w: 180, h: 18, type: 'oneway' },
+      { x: -460, y: 395, w: 150, h: 18, type: 'oneway' },
+      { x: 310, y: 395, w: 150, h: 18, type: 'oneway' },
+
+      // Astral Observatory Apex
+      { x: -584, y: -260, w: 224, h: 32, type: 'stone' },
+      { x: 360, y: -260, w: 224, h: 32, type: 'stone' },
+      { x: -320, y: -365, w: 160, h: 16, type: 'oneway' },
+      { x: 160, y: -365, w: 160, h: 16, type: 'oneway' },
+      { x: -160, y: -455, w: 320, h: 26, type: 'stone' },
+      { x: -160, y: -632, w: 22, h: 177, type: 'phaseGate' },
+      { x: 138, y: -632, w: 22, h: 177, type: 'phaseGate' },
+    ];
+
+    const rooms: Room[] = [
+      { x: -360, y: -260, w: 720, h: 400, bg: '#131022', border: '#2e264a', name: 'GRAND NAVE' },
+      { x: 360, y: -228, w: 1108, h: 368, bg: '#1a1118', border: '#451a1a', name: 'THE FOUNDRY (EAST)' },
+      { x: -968, y: -632, w: 608, h: 772, bg: '#0f1722', border: '#1e3a4c', name: 'THE BELFRY (WEST)' },
+      { x: -580, y: 176, w: 1180, h: 364, bg: '#0d0c18', border: '#27223d', name: 'SUNKEN CRYPT (BELOW)' },
+      { x: -360, y: -632, w: 720, h: 372, bg: '#16102b', border: '#3b2866', name: 'ASTRAL OBSERVATORY (APEX)' },
+    ];
+
+    const seals: SealItem[] = [];
+    if (!this.progression.seals.dash) seals.push({ id: 'dash', name: 'SEAL OF ZEPHYR (AIR-DASH)', x: 1310, y: -15, color: '#38bdf8' });
+    if (!this.progression.seals.wall) seals.push({ id: 'wall', name: 'SEAL OF IRONCLAW (WALL-CLING)', x: -820, y: -520, color: '#34d399' });
+    if (!this.progression.seals.phase) seals.push({ id: 'phase', name: 'SEAL OF ECLIPSE (PHASE-SHIFT)', x: 0, y: 485, color: '#c084fc' });
+    if (!this.progression.seals.kronos) seals.push({ id: 'kronos', name: 'APEX CHRONO-SEAL', x: 0, y: -510, color: '#fbbf24' });
+
+    const enemies: CitadelEnemy[] = [
+      { x: 200, y: 115, vx: 70, minX: 100, maxX: 310, hp: 50, maxHp: 50, type: 'sentinel', hitFlash: 0 },
+      { x: 740, y: 85, vx: 55, minX: 690, maxX: 810, hp: 50, maxHp: 50, type: 'sentinel', hitFlash: 0 },
+      { x: 1260, y: 12, vx: 85, minX: 1160, maxX: 1420, hp: 90, maxHp: 90, type: 'automaton', hitFlash: 0 },
+      { x: -790, y: 115, vx: 75, minX: -930, maxX: -650, hp: 65, maxHp: 65, type: 'sentinel', hitFlash: 0 },
+      { x: -800, y: -492, vx: 65, minX: -930, maxX: -630, hp: 90, maxHp: 90, type: 'automaton', hitFlash: 0 },
+      { x: -240, y: 512, vx: 95, minX: -520, maxX: -40, hp: 80, maxHp: 80, type: 'automaton', hitFlash: 0 },
+      { x: 240, y: 512, vx: -95, minX: 40, maxX: 520, hp: 80, maxHp: 80, type: 'automaton', hitFlash: 0 },
+      { x: 0, y: -482, vx: 75, minX: -120, maxX: 120, hp: 120, maxHp: 120, type: 'automaton', hitFlash: 0 },
+    ];
+
+    const signposts = [
+      { x: 265, y: 112, text: 'FOUNDRY (AIR-DASH) ➔', color: '#38bdf8' },
+      { x: -265, y: 112, text: '⬅ BELFRY (WALL-CLING)', color: '#34d399' },
+      { x: 0, y: 112, text: '⬇ SUNKEN CRYPT (PHASE)', color: '#c084fc' },
+      { x: 0, y: -215, text: '⬆ OBSERVATORY (APEX SEAL)', color: '#fbbf24' },
+    ];
+
+    this.world = { platforms, rooms, seals, enemies, signposts };
+  }
+
+  private initLoopState(): void {
+    this.buildWorld();
+    this.timeLeft = 120;
+    this.over = false;
+    this.bullets = [];
+    this.fx.clear();
+    this.player = {
+      x: 0,
+      y: 70,
+      w: 26,
+      h: 42,
+      vx: 0,
+      vy: 0,
+      facing: 1,
+      aimX: 1,
+      aimY: 0,
+      onGround: false,
+      onWall: 0,
+      coyoteTimer: 0,
+      jumpBuffer: 0,
+      hp: 100,
+      maxHp: 100,
+      shells: 3,
+      maxShells: 3,
+      reloadTimer: 0,
+      dashCd: 0,
+      dashTimer: 0,
+      phaseTimer: 0,
+      dropThroughTimer: 0,
+      slashTimer: 0,
+      slashCd: 0,
+      invuln: 0,
+    };
+    this.camera.snapTo(0, 10);
+    this.gears = Array.from({ length: 14 }, (_, i) => ({
+      x: ((i * 290) % 2400) - 1200,
+      y: ((i * 197) % 1200) - 600,
+      r: 50 + (i % 4) * 28,
+      teeth: 10 + (i % 5) * 2,
+      speed: (i % 2 === 0 ? 1 : -1) * (0.12 + (i % 3) * 0.08),
+      angle: i * 0.7,
+      depth: 0.28 + (i % 3) * 0.08,
+      color: i % 3 === 0 ? 'rgba(251, 191, 36, 0.11)' : 'rgba(192, 132, 252, 0.08)',
+    }));
+    this.updateSealBadges();
+  }
+
+  private updateSealBadges(): void {
+    const map: Array<[string, boolean, string]> = [
+      ['#ac-b-dash', this.progression.seals.dash, '#38bdf8'],
+      ['#ac-b-wall', this.progression.seals.wall, '#34d399'],
+      ['#ac-b-phase', this.progression.seals.phase, '#c084fc'],
+      ['#ac-b-kronos', this.progression.seals.kronos, '#fbbf24'],
+    ];
+    for (const [sel, unlocked, col] of map) {
+      const el = this.gctx.hudRoot.querySelector<HTMLElement>(sel);
+      if (!el) continue;
+      el.style.opacity = unlocked ? '1' : '0.42';
+      el.style.background = unlocked ? col : 'rgba(30,41,59,0.72)';
+      el.style.color = unlocked ? '#080710' : '#94a3b8';
+      el.style.borderColor = unlocked ? '#fef08a' : 'rgba(148,163,184,0.2)';
+    }
+    const loopLbl = this.gctx.hudRoot.querySelector('#ac-loop-label');
+    if (loopLbl) loopLbl.textContent = `TIME LOOP #${this.progression.loopCount} • SEALS PERSIST`;
+  }
+
+  private showModal(mode: 'INTRO' | 'COLLAPSE_TIME' | 'COLLAPSE_HP' | 'VICTORY'): void {
+    const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-modal');
+    if (!modal) return;
+    const unlockedCount = Object.values(this.progression.seals).filter(Boolean).length;
+
+    let title = 'Aether-Clock Citadel';
+    let color = '#fbbf24';
+    let sub =
+      'Guide <strong>Seraphina</strong> through 5 interconnected wings before the <strong>120-second</strong> clock collapses! Every Elemental Seal unlocks a permanent traversal power that survives time rewinds.';
+    let btnLabel = 'Ignite the Aether-Clock';
+
+    if (mode === 'COLLAPSE_TIME' || mode === 'COLLAPSE_HP') {
+      title = mode === 'COLLAPSE_TIME' ? 'The Citadel Collapsed!' : 'Mortally Wounded';
+      color = '#fb7185';
+      sub = `Rewinding to <strong>Loop #${this.progression.loopCount}</strong>. You retained <strong>${unlockedCount}/4 Elemental Seals</strong>—use your unlocked powers for faster shortcuts!`;
+      btnLabel = `Begin Loop #${this.progression.loopCount} (120.0s)`;
+    } else if (mode === 'VICTORY') {
+      title = 'Aether-Clock Stabilized!';
+      color = '#34d399';
+      sub = `You claimed the Apex Chrono-Seal in <strong>${this.progression.loopCount} loop(s)</strong> with <strong>${this.timeLeft.toFixed(1)}s</strong> remaining!`;
+      btnLabel = 'Play Fresh Run (Reset Seals)';
+    }
+
+    modal.innerHTML = `
+      <div class="game-modal-card" style="border-color:rgba(245,158,11,0.48);">
+        <h2 class="game-modal-title" style="color:${color};">${title}</h2>
+        <p class="game-modal-sub">${sub}</p>
+        <div class="modal-grid">
+          <div class="modal-grid-item"><strong style="color:#fde047;">🔫 Flintlock Recoil</strong><br/>Shoot downward mid-air to rocket across high ledges!</div>
+          <div class="modal-grid-item"><strong style="color:#38bdf8;">⚡ Foundry (East)</strong><br/>Unlocks <strong>Air-Dash</strong> across wide smelter gaps.</div>
+          <div class="modal-grid-item"><strong style="color:#34d399;">🧗 Belfry (West)</strong><br/>Unlocks <strong>Wall-Cling &amp; Wall-Jump</strong> up towers.</div>
+          <div class="modal-grid-item"><strong style="color:#c084fc;">👻 Crypt (Below)</strong><br/>Unlocks <strong>Phase-Shift</strong> through purple Apex gates.</div>
+        </div>
+        <div class="modal-btn-row">
+          <button class="btn btn-primary" id="ac-go-btn">${btnLabel}</button>
+          <button class="btn btn-glass" id="ac-exit-btn">← Menu</button>
+        </div>
+      </div>
+    `;
+    modal.style.display = 'flex';
+    modal.querySelector('#ac-go-btn')?.addEventListener('click', () => {
+      audio.playLaunch();
+      modal.style.display = 'none';
+      if (mode === 'VICTORY') {
+        this.progression = { loopCount: 1, seals: { dash: false, wall: false, phase: false, kronos: false } };
+      }
+      this.initLoopState();
+      this.started = true;
+    });
+    modal.querySelector('#ac-exit-btn')?.addEventListener('click', () => this.gctx.onExitToMenu());
+  }
+
+  private bufferJump(): void {
+    this.player.jumpBuffer = 0.14;
+  }
+
+  private fireFlintlock(): void {
+    const p = this.player;
+    if (p.shells <= 0) {
+      this.fx.spawnText(p.x, p.y - 32, 'RELOADING...', '#fde047');
+      return;
+    }
+    p.shells--;
+    p.reloadTimer = 1.02;
+    audio.playFlintlock();
+
+    const speed = 990;
+    this.bullets.push({
+      x: p.x + p.aimX * 22,
+      y: p.y + p.aimY * 22,
+      vx: p.aimX * speed,
+      vy: p.aimY * speed,
+      life: 0.78,
+    });
+
+    // Flintlock Recoil Propulsion
+    const recoil = 495;
+    p.vx -= p.aimX * recoil * 0.85;
+    p.vy = Math.max(-680, Math.min(p.vy, 0) - p.aimY * recoil * 1.12);
+
+    this.camera.addShake(7);
+    this.fx.spawnDirectionalSparks(
+      p.x + p.aimX * 20,
+      p.y + p.aimY * 20,
+      Math.atan2(p.aimY, p.aimX),
+      0.7,
+      '#fbbf24',
+      12,
+      260
+    );
+  }
+
+  private triggerRapierSlash(): void {
+    const p = this.player;
+    if (p.slashCd > 0) return;
+    p.slashTimer = 0.16;
+    p.slashCd = 0.34;
+    p.vx += p.facing * 220;
+    audio.playRapier();
+
+    const hx = p.x + p.facing * 44;
+    for (let i = this.world.enemies.length - 1; i >= 0; i--) {
+      const e = this.world.enemies[i];
+      if (Math.hypot(e.x - hx, e.y - p.y) < 60) {
+        this.damageEnemy(e, i, 35);
+        p.shells = Math.min(p.maxShells, p.shells + 1);
+        this.fx.spawnText(p.x, p.y - 38, '+1 SHELL', '#fde047');
+      }
+    }
+  }
+
+  private triggerDashOrPhase(): void {
+    const p = this.player;
+    if (!this.progression.seals.dash && !this.progression.seals.phase) {
+      this.fx.spawnText(p.x, p.y - 34, 'NEED FOUNDRY OR CRYPT SEAL', '#94a3b8');
+      return;
+    }
+    if (p.dashCd > 0) return;
+
+    p.dashTimer = 0.18;
+    p.dashCd = 0.85;
+    p.invuln = 0.26;
+    if (this.progression.seals.phase) p.phaseTimer = 0.3;
+    p.vx = p.facing * 750;
+    p.vy = 0;
+    audio.playDash();
+
+    const col = this.progression.seals.phase ? '#c084fc' : '#38bdf8';
+    this.fx.spawnBurst(p.x, p.y, col, 16, 210);
+  }
+
+  private triggerLoopCollapse(reason: 'TIME' | 'HP'): void {
+    if (this.over) return;
+    this.over = true;
+    this.progression.loopCount++;
+    audio.playDefeat();
+    this.showModal(reason === 'TIME' ? 'COLLAPSE_TIME' : 'COLLAPSE_HP');
+  }
+
+  private triggerVictory(): void {
+    this.over = true;
+    audio.playVictory();
+    this.gctx.recordRunResult(true, `${this.progression.loopCount} loop(s)`, this.progression.loopCount, true);
+    this.showModal('VICTORY');
+  }
+
+  private step(dt: number): void {
+    if (!this.started || this.over) return;
+
+    this.timeLeft = Math.max(0, this.timeLeft - dt);
+    const timerEl = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-timer');
+    if (timerEl) {
+      timerEl.textContent = `${this.timeLeft.toFixed(1)}s`;
+      timerEl.style.color = this.timeLeft <= 20 ? '#fb7185' : '#fef3c7';
+    }
+    if (this.timeLeft <= 0) {
+      this.triggerLoopCollapse('TIME');
+      return;
+    }
+
+    const p = this.player;
+    p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
+    p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
+    p.dashCd = Math.max(0, p.dashCd - dt);
+    p.dashTimer = Math.max(0, p.dashTimer - dt);
+    p.phaseTimer = Math.max(0, p.phaseTimer - dt);
+    p.dropThroughTimer = Math.max(0, p.dropThroughTimer - dt);
+    p.slashTimer = Math.max(0, p.slashTimer - dt);
+    p.slashCd = Math.max(0, p.slashCd - dt);
+    p.invuln = Math.max(0, p.invuln - dt);
+    this.gateWarnCd = Math.max(0, this.gateWarnCd - dt);
+
+    if (p.shells < p.maxShells) {
+      p.reloadTimer -= dt;
+      if (p.reloadTimer <= 0) {
+        p.shells++;
+        p.reloadTimer = 0.95;
+      }
+    }
+
+    const moveDir = (this.input.isDown('d') || this.input.isDown('arrowright') ? 1 : 0) - (this.input.isDown('a') || this.input.isDown('arrowleft') ? 1 : 0);
+    if (moveDir !== 0 && p.dashTimer <= 0) p.facing = moveDir;
+
+    if (p.dashTimer <= 0) {
+      const accel = p.onGround ? 18 : 10;
+      p.vx += (moveDir * 315 - p.vx) * Math.min(1, dt * accel);
+
+      let gravity = 1380;
+      if (!p.onGround && p.onWall !== 0 && this.progression.seals.wall && p.vy > 0 && moveDir === p.onWall) {
+        gravity = 240;
+        if (Math.random() < 0.32) this.fx.spawnBurst(p.x + p.onWall * 12, p.y, '#34d399', 1, 35);
+      }
+      p.vy = Math.min(820, p.vy + gravity * dt);
+    } else {
+      this.fx.spawnBurst(p.x, p.y, p.phaseTimer > 0 ? '#c084fc' : '#38bdf8', 1, 55);
+    }
+
+    if (p.jumpBuffer > 0) {
+      if (p.coyoteTimer > 0) {
+        p.vy = -545;
+        p.onGround = false;
+        p.coyoteTimer = 0;
+        p.jumpBuffer = 0;
+        audio.playJump();
+        this.fx.spawnBurst(p.x, p.y + p.h / 2, '#cbd5e1', 7, 115);
+      } else if (p.onWall !== 0 && this.progression.seals.wall) {
+        p.vy = -525;
+        p.vx = -p.onWall * 385;
+        p.facing = -p.onWall;
+        p.jumpBuffer = 0;
+        audio.playJump();
+        this.fx.spawnBurst(p.x + p.onWall * 12, p.y, '#34d399', 10, 155);
+      }
+    }
+
+    const colResult = movePlatformerBody(p, this.world.platforms, dt);
+    if (colResult.landed) {
+      this.fx.spawnBurst(p.x, p.y + p.h / 2, '#94a3b8', 5, 75);
+    }
+    if (colResult.hitLockedPhaseGate && !this.progression.seals.phase && this.gateWarnCd <= 0) {
+      this.gateWarnCd = 0.85;
+      audio.playShieldClang();
+      this.fx.spawnText(p.x, p.y - 36, 'LOCKED: NEED CRYPT PHASE-SEAL', '#c084fc');
+    }
+
+    // Molten Foundry Pit Check
+    if (p.x > 640 && p.x < 1140 && p.y > 495) {
+      p.x = 460;
+      p.y = 95;
+      p.vx = 0;
+      p.vy = 0;
+      this.damagePlayer(18);
+      this.fx.spawnText(p.x, p.y - 36, 'SCORCHED BY SMELTER PIT!', '#f97316');
+    }
+
+    // Aim Vector
+    if (this.input.mouse.active) {
+      const wm = this.camera.screenToWorld(this.input.mouse.x, this.input.mouse.y, this.viewW, this.viewH);
+      const len = Math.hypot(wm.x - p.x, wm.y - p.y);
+      if (len > 1) {
+        p.aimX = (wm.x - p.x) / len;
+        p.aimY = (wm.y - p.y) / len;
+      }
+    } else {
+      p.aimX = p.facing;
+      p.aimY = 0;
+    }
+
+    // 2.5D Platformer Look-Ahead from Design Bible (bias up when grounded, look down when falling)
+    const verticalBias = p.vy > 260 ? 55 : -25;
+    this.camera.follow(p.x, p.y + verticalBias, p.aimX, 0, 56, dt, 8.0);
+    this.updateWingBanner();
+
+    // Claim Seals
+    for (let i = this.world.seals.length - 1; i >= 0; i--) {
+      const s = this.world.seals[i];
+      if (Math.hypot(p.x - s.x, p.y - s.y) < 42) {
+        this.progression.seals[s.id] = true;
+        this.world.seals.splice(i, 1);
+        this.updateSealBadges();
+        this.camera.addShake(12);
+        this.loop.triggerHitstop(0.04);
+        audio.playPickup();
+        this.fx.spawnRing(s.x, s.y, 110, s.color, 0.45, 5);
+        this.fx.spawnBurst(s.x, s.y, s.color, 30, 270);
+        this.fx.spawnText(s.x, s.y - 38, `UNLOCKED: ${s.name}!`, s.color, 1.15);
+        p.hp = p.maxHp;
+        if (s.id === 'kronos') {
+          this.triggerVictory();
+          return;
+        }
+      }
+    }
+
+    // Enemies
+    for (let i = this.world.enemies.length - 1; i >= 0; i--) {
+      const e = this.world.enemies[i];
+      e.hitFlash = Math.max(0, e.hitFlash - dt);
+      e.x += e.vx * dt;
+      if (e.x < e.minX) {
+        e.x = e.minX;
+        e.vx = Math.abs(e.vx);
+      }
+      if (e.x > e.maxX) {
+        e.x = e.maxX;
+        e.vx = -Math.abs(e.vx);
+      }
+      if (Math.abs(p.x - e.x) < 28 && Math.abs(p.y - e.y) < 34 && p.invuln <= 0 && p.dashTimer <= 0) {
+        this.damagePlayer(18);
+        p.vx = Math.sign(p.x - e.x || 1) * 320;
+        p.vy = -260;
+      }
+    }
+
+    // Bullets
+    for (let i = this.bullets.length - 1; i >= 0; i--) {
+      const b = this.bullets[i];
+      b.life -= dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+
+      let remove = b.life <= 0;
+      for (const pl of this.world.platforms) {
+        if (pl.type === 'oneway') continue;
+        if (pl.type === 'phaseGate' && p.phaseTimer > 0) continue;
+        if (b.x > pl.x && b.x < pl.x + pl.w && b.y > pl.y && b.y < pl.y + pl.h) {
+          remove = true;
+          this.fx.spawnBurst(b.x, b.y, '#fbbf24', 6, 120);
+          break;
+        }
+      }
+      if (!remove) {
+        for (let j = this.world.enemies.length - 1; j >= 0; j--) {
+          const e = this.world.enemies[j];
+          if (Math.abs(b.x - e.x) < 24 && Math.abs(b.y - e.y) < 28) {
+            this.damageEnemy(e, j, 45);
+            remove = true;
+            break;
+          }
+        }
+      }
+      if (remove) this.bullets.splice(i, 1);
+    }
+
+    this.fx.update(dt);
+    const hpEl = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-hp');
+    const ammoEl = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-ammo');
+    if (hpEl) hpEl.style.width = `${Math.max(0, (p.hp / p.maxHp) * 100)}%`;
+    if (ammoEl) ammoEl.style.width = `${(p.shells / p.maxShells) * 100}%`;
+  }
+
+  private damageEnemy(e: CitadelEnemy, idx: number, dmg: number): void {
+    e.hp -= dmg;
+    e.hitFlash = 0.12;
+    audio.playHit();
+    this.fx.spawnText(e.x, e.y - 26, `-${dmg}`, '#fbbf24');
+    this.fx.spawnBurst(e.x, e.y, '#f97316', 10, 165);
+    if (e.hp <= 0) {
+      this.world.enemies.splice(idx, 1);
+      this.camera.addShake(9);
+      this.loop.triggerHitstop(0.032);
+      audio.playExplosion();
+      this.fx.spawnRing(e.x, e.y, 58, '#fde047', 0.3, 4);
+      this.fx.spawnBurst(e.x, e.y, '#fde047', 22, 240);
+    }
+  }
+
+  private damagePlayer(dmg: number): void {
+    this.player.hp = Math.max(0, this.player.hp - dmg);
+    this.player.invuln = 0.85;
+    this.camera.addShake(11);
+    audio.playPlayerHurt();
+    this.fx.spawnBurst(this.player.x, this.player.y, '#ef4444', 14, 180);
+    if (this.player.hp <= 0) this.triggerLoopCollapse('HP');
+  }
+
+  private updateWingBanner(): void {
+    const el = this.gctx.hudRoot.querySelector('#ac-wing');
+    if (!el) return;
+    const { x, y } = this.player;
+    if (y < -300) el.textContent = 'ASTRAL OBSERVATORY — APEX SANCTUM';
+    else if (y > 220) el.textContent = 'SUNKEN CRYPT — DEPTHS';
+    else if (x > 420) el.textContent = 'THE FOUNDRY — EAST WING';
+    else if (x < -420) el.textContent = 'THE BELFRY — WEST TOWER';
+    else el.textContent = 'GRAND NAVE — CENTRAL SANCTUM';
+  }
+
+  private render(nowSec: number): void {
+    const ctx = this.gctx.ctx;
+    drawCitadelBackdrop(ctx, this.viewW, this.viewH, this.camera.x, this.camera.y, this.gears, nowSec);
+
+    ctx.save();
+    this.camera.applyTransform(ctx, this.viewW, this.viewH);
+
+    // 1. Gothic Wing Chambers & Arches
+    for (const rm of this.world.rooms) {
+      ctx.fillStyle = rm.bg;
+      ctx.fillRect(rm.x, rm.y, rm.w, rm.h);
+      ctx.strokeStyle = rm.border;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(rm.x, rm.y, rm.w, rm.h);
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+      ctx.lineWidth = 3;
+      for (let ax = rm.x + 80; ax < rm.x + rm.w - 60; ax += 160) {
+        ctx.beginPath();
+        ctx.moveTo(ax - 55, rm.y + rm.h);
+        ctx.lineTo(ax - 55, rm.y + 95);
+        ctx.arc(ax, rm.y + 95, 55, Math.PI, 0);
+        ctx.lineTo(ax + 55, rm.y + rm.h);
+        ctx.stroke();
+      }
+
+      ctx.font = '900 18px Cinzel, serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(253, 230, 138, 0.14)';
+      ctx.fillText(rm.name, rm.x + rm.w / 2, rm.y + 42);
+    }
+
+    // Molten Smelter Pit Glow
+    const lavaGrad = ctx.createLinearGradient(0, 470, 0, 540);
+    lavaGrad.addColorStop(0, 'rgba(234, 88, 12, 0)');
+    lavaGrad.addColorStop(1, 'rgba(234, 88, 12, 0.72)');
+    ctx.fillStyle = lavaGrad;
+    ctx.fillRect(640, 460, 500, 80);
+
+    // 2. Diegetic Signposts
+    ctx.font = '800 11px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    for (const sp of this.world.signposts) {
+      ctx.fillStyle = sp.color;
+      ctx.fillText(sp.text, sp.x, sp.y);
+    }
+
+    // 3. Platforms & Phase Gates
+    for (const pl of this.world.platforms) {
+      if (pl.type === 'stone') {
+        ctx.fillStyle = '#1e1b2e';
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 2;
+        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+        ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(pl.x, pl.y, pl.w, 6);
+      } else if (pl.type === 'bridge') {
+        ctx.fillStyle = '#292524';
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 2;
+        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+        ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
+      } else if (pl.type === 'oneway') {
+        ctx.fillStyle = 'rgba(217, 119, 6, 0.3)';
+        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([8, 5]);
+        ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
+        ctx.setLineDash([]);
+      } else if (pl.type === 'phaseGate') {
+        const phasing = this.player.phaseTimer > 0;
+        ctx.fillStyle = phasing ? 'rgba(192,132,252,0.14)' : 'rgba(168,85,247,0.58)';
+        ctx.strokeStyle = '#e879f9';
+        ctx.lineWidth = 2;
+        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+        ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
+      }
+    }
+
+    // 4. Elemental Seals
+    for (const s of this.world.seals) {
+      const bob = Math.sin(nowSec * 3.5) * 6;
+      ctx.save();
+      ctx.translate(s.x, s.y + bob);
+      ctx.shadowColor = s.color;
+      ctx.shadowBlur = 18;
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 3;
+      ctx.rotate(nowSec * 0.8);
+      ctx.strokeRect(-14, -14, 28, 28);
+      ctx.rotate(-nowSec * 1.6);
+      ctx.fillStyle = s.color;
+      ctx.fillRect(-8, -8, 16, 16);
+      ctx.restore();
+
+      ctx.font = '800 11px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = s.color;
+      ctx.fillText(s.name, s.x, s.y - 26 + bob);
+    }
+
+    // 5. Enemies
+    for (const e of this.world.enemies) {
+      drawCitadelEnemy(ctx, e, nowSec);
+    }
+
+    // 6. Hero: Seraphina
+    drawSeraphina(
+      ctx,
+      this.player.x,
+      this.player.y,
+      this.player.w,
+      this.player.h,
+      this.player.facing,
+      this.player.aimX,
+      this.player.aimY,
+      nowSec,
+      this.player
+    );
+
+    // 7. Musket Slugs
+    for (const b of this.bullets) {
+      ctx.fillStyle = '#fef08a';
+      ctx.shadowColor = '#f59e0b';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    this.fx.render(ctx);
+    ctx.restore();
+
+    this.renderMinimap();
+  }
+
+  private renderMinimap(): void {
+    const mini = this.gctx.hudRoot.querySelector<HTMLCanvasElement>('#ac-minimap');
+    const card = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-minimap-card');
+    if (card) card.style.bottom = this.viewW <= 860 ? '146px' : '14px';
+    if (!mini) return;
+    const mctx = mini.getContext('2d');
+    if (!mctx) return;
+
+    const mw = mini.width;
+    const mh = mini.height;
+    mctx.clearRect(0, 0, mw, mh);
+
+    const sx = (mw - 12) / 2540;
+    const sy = (mh - 12) / 1276;
+    const mx = (wx: number) => 6 + (wx + 1020) * sx;
+    const my = (wy: number) => 6 + (wy + 680) * sy;
+
+    for (const rm of this.world.rooms) {
+      mctx.fillStyle = 'rgba(255,255,255,0.06)';
+      mctx.fillRect(mx(rm.x), my(rm.y), rm.w * sx, rm.h * sy);
+    }
+    for (const pl of this.world.platforms) {
+      mctx.fillStyle = pl.type === 'phaseGate' ? '#c084fc' : pl.type === 'oneway' ? '#d97706' : '#64748b';
+      mctx.fillRect(mx(pl.x), my(pl.y), Math.max(2, pl.w * sx), Math.max(2, pl.h * sy));
+    }
+    for (const s of this.world.seals) {
+      mctx.fillStyle = s.color;
+      mctx.beginPath();
+      mctx.arc(mx(s.x), my(s.y), 3.4, 0, Math.PI * 2);
+      mctx.fill();
+    }
+    mctx.fillStyle = '#ffffff';
+    mctx.beginPath();
+    mctx.arc(mx(this.player.x), my(this.player.y), 3.5, 0, Math.PI * 2);
+    mctx.fill();
+  }
+
+  public start(): void {
+    this.loop.start();
+  }
+
+  public restart(): void {
+    this.initLoopState();
+    this.started = true;
+    const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-modal');
+    if (modal) modal.style.display = 'none';
+  }
+
+  public setPaused(paused: boolean): void {
+    this.loop.setPaused(paused);
+  }
+
+  public isPaused(): boolean {
+    return this.loop.isPaused();
+  }
+
+  public resize(viewW: number, viewH: number): void {
+    this.viewW = viewW;
+    this.viewH = viewH;
+  }
+
+  public destroy(): void {
+    this.loop.stop();
+    this.input.destroy();
+    this.gctx.hudRoot.innerHTML = '';
+    this.gctx.touchRoot.innerHTML = '';
+  }
+}
