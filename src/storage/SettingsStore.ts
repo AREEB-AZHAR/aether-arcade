@@ -1,0 +1,231 @@
+export type GameId = 'runeslinger' | 'aether-clock' | 'chrono-siege';
+
+export interface KeybindDefinition {
+  action: string;
+  label: string;
+  defaultKey: string;
+}
+
+export interface TouchControlPlacement {
+  xPct: number; // 0..1 horizontal screen center percentage
+  yPct: number; // 0..1 vertical screen center percentage
+  scale: number; // 0.75..1.45
+}
+
+export interface TouchControlDefinition {
+  id: string;
+  label: string;
+  defaultPlacement: TouchControlPlacement;
+}
+
+export const GAME_KEYBIND_DEFS: Record<GameId, KeybindDefinition[]> = {
+  runeslinger: [
+    { action: 'moveUp', label: 'Move Up', defaultKey: 'w' },
+    { action: 'moveDown', label: 'Move Down', defaultKey: 's' },
+    { action: 'moveLeft', label: 'Move Left', defaultKey: 'a' },
+    { action: 'moveRight', label: 'Move Right', defaultKey: 'd' },
+    { action: 'dash', label: 'Aether Dash', defaultKey: ' ' },
+    { action: 'coreSwap', label: 'Swap Core Rune', defaultKey: '1' },
+    { action: 'formSwap', label: 'Swap Form Rune', defaultKey: '2' },
+    { action: 'catalystSwap', label: 'Swap Catalyst Rune', defaultKey: '3' },
+  ],
+  'aether-clock': [
+    { action: 'moveLeft', label: 'Run Left', defaultKey: 'a' },
+    { action: 'moveRight', label: 'Run Right', defaultKey: 'd' },
+    { action: 'jump', label: 'Jump / Wall-Jump', defaultKey: 'w' },
+    { action: 'drop', label: 'Drop Through Grate', defaultKey: 's' },
+    { action: 'rapier', label: 'Rapier Cleave', defaultKey: 'e' },
+    { action: 'dash', label: 'Air-Dash / Phase-Shift', defaultKey: 'shift' },
+    { action: 'rewind', label: 'Rewind Time Loop', defaultKey: 'r' },
+  ],
+  'chrono-siege': [
+    { action: 'moveUp', label: 'Move Up', defaultKey: 'w' },
+    { action: 'moveDown', label: 'Move Down', defaultKey: 's' },
+    { action: 'moveLeft', label: 'Move Left', defaultKey: 'a' },
+    { action: 'moveRight', label: 'Move Right', defaultKey: 'd' },
+    { action: 'roll', label: 'Ranger Dodge-Roll', defaultKey: ' ' },
+    { action: 'recall', label: 'Yank Recall Bolt', defaultKey: 'e' },
+    { action: 'trap', label: 'Place Spike Trap', defaultKey: 'q' },
+  ],
+};
+
+export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
+  runeslinger: [
+    { id: 'moveStick', label: 'Move Stick', defaultPlacement: { xPct: 0.13, yPct: 0.72, scale: 1 } },
+    { id: 'aimStick', label: 'Aim & Fire Stick', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
+    { id: 'dash', label: 'Dash Button', defaultPlacement: { xPct: 0.72, yPct: 0.78, scale: 1 } },
+  ],
+  'aether-clock': [
+    { id: 'left', label: 'Move Left', defaultPlacement: { xPct: 0.085, yPct: 0.78, scale: 1 } },
+    { id: 'right', label: 'Move Right', defaultPlacement: { xPct: 0.2, yPct: 0.78, scale: 1 } },
+    { id: 'drop', label: 'Drop Grate', defaultPlacement: { xPct: 0.142, yPct: 0.56, scale: 0.92 } },
+    { id: 'jump', label: 'Jump', defaultPlacement: { xPct: 0.91, yPct: 0.78, scale: 1.05 } },
+    { id: 'dash', label: 'Dash / Phase', defaultPlacement: { xPct: 0.795, yPct: 0.82, scale: 0.95 } },
+    { id: 'shoot', label: 'Musket', defaultPlacement: { xPct: 0.895, yPct: 0.52, scale: 0.96 } },
+    { id: 'slash', label: 'Rapier', defaultPlacement: { xPct: 0.78, yPct: 0.56, scale: 0.95 } },
+  ],
+  'chrono-siege': [
+    { id: 'moveStick', label: 'Move Stick', defaultPlacement: { xPct: 0.13, yPct: 0.72, scale: 1 } },
+    { id: 'aimStick', label: 'Aim & Launch Stick', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
+    { id: 'yank', label: 'Yank Recall', defaultPlacement: { xPct: 0.725, yPct: 0.77, scale: 1 } },
+    { id: 'roll', label: 'Dodge Roll', defaultPlacement: { xPct: 0.735, yPct: 0.5, scale: 0.95 } },
+    { id: 'trap', label: 'Spike Trap', defaultPlacement: { xPct: 0.62, yPct: 0.8, scale: 0.9 } },
+  ],
+};
+
+interface StoredSettings {
+  showEnemyRange: boolean;
+  touchOpacity: number;
+  keybinds: Partial<Record<GameId, Record<string, string>>>;
+  touchLayouts: Partial<Record<GameId, Record<string, TouchControlPlacement>>>;
+}
+
+const SETTINGS_KEY = 'aether_arcade_settings_v1';
+
+export function formatKeyLabel(key: string): string {
+  const k = key.toLowerCase();
+  if (k === ' ') return 'SPACE';
+  if (k === 'shift') return 'SHIFT';
+  if (k === 'control') return 'CTRL';
+  if (k === 'alt') return 'ALT';
+  if (k === 'arrowup') return '↑';
+  if (k === 'arrowdown') return '↓';
+  if (k === 'arrowleft') return '←';
+  if (k === 'arrowright') return '→';
+  if (k === 'enter') return 'ENTER';
+  if (k === 'tab') return 'TAB';
+  return k.length === 1 ? k.toUpperCase() : k.toUpperCase();
+}
+
+class SettingsStore {
+  private state: StoredSettings;
+  private listeners = new Set<() => void>();
+
+  constructor() {
+    this.state = this.load();
+  }
+
+  private load(): StoredSettings {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (!raw) {
+        return { showEnemyRange: true, touchOpacity: 0.86, keybinds: {}, touchLayouts: {} };
+      }
+      const parsed = JSON.parse(raw) as Partial<StoredSettings>;
+      return {
+        showEnemyRange: parsed.showEnemyRange !== false,
+        touchOpacity: typeof parsed.touchOpacity === 'number' ? parsed.touchOpacity : 0.86,
+        keybinds: parsed.keybinds ?? {},
+        touchLayouts: parsed.touchLayouts ?? {},
+      };
+    } catch {
+      return { showEnemyRange: true, touchOpacity: 0.86, keybinds: {}, touchLayouts: {} };
+    }
+  }
+
+  private persist(): void {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state));
+    } catch {
+      // Ignore storage quota restrictions
+    }
+    for (const cb of this.listeners) cb();
+  }
+
+  public subscribe(cb: () => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  public getShowEnemyRange(): boolean {
+    return this.state.showEnemyRange;
+  }
+
+  public setShowEnemyRange(show: boolean): void {
+    if (this.state.showEnemyRange === show) return;
+    this.state.showEnemyRange = show;
+    this.persist();
+  }
+
+  public getTouchOpacity(): number {
+    return this.state.touchOpacity;
+  }
+
+  public setTouchOpacity(opacity: number): void {
+    this.state.touchOpacity = Math.max(0.35, Math.min(1, opacity));
+    this.persist();
+  }
+
+  public getKeybind(gameId: GameId, action: string): string {
+    const custom = this.state.keybinds[gameId]?.[action];
+    if (custom) return custom;
+    const def = GAME_KEYBIND_DEFS[gameId].find((d) => d.action === action);
+    return def ? def.defaultKey : '';
+  }
+
+  public getAllKeybinds(gameId: GameId): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const def of GAME_KEYBIND_DEFS[gameId]) {
+      out[def.action] = this.getKeybind(gameId, def.action);
+    }
+    return out;
+  }
+
+  public setKeybind(gameId: GameId, action: string, key: string): void {
+    const normalized = key.toLowerCase();
+    const map = { ...(this.state.keybinds[gameId] ?? {}) };
+    // Avoid duplicate key conflicts within the same game by swapping if already bound
+    const prevKey = this.getKeybind(gameId, action);
+    for (const def of GAME_KEYBIND_DEFS[gameId]) {
+      if (def.action !== action && this.getKeybind(gameId, def.action) === normalized) {
+        map[def.action] = prevKey;
+      }
+    }
+    map[action] = normalized;
+    this.state.keybinds[gameId] = map;
+    this.persist();
+  }
+
+  public resetKeybinds(gameId: GameId): void {
+    delete this.state.keybinds[gameId];
+    this.persist();
+  }
+
+  public getTouchPlacement(gameId: GameId, controlId: string): TouchControlPlacement {
+    const custom = this.state.touchLayouts[gameId]?.[controlId];
+    if (custom) return { ...custom };
+    const def = GAME_TOUCH_DEFS[gameId].find((d) => d.id === controlId);
+    return def ? { ...def.defaultPlacement } : { xPct: 0.5, yPct: 0.75, scale: 1 };
+  }
+
+  public setTouchLayout(gameId: GameId, layout: Record<string, TouchControlPlacement>): void {
+    this.state.touchLayouts[gameId] = { ...layout };
+    this.persist();
+  }
+
+  public resetTouchLayout(gameId: GameId): void {
+    delete this.state.touchLayouts[gameId];
+    this.persist();
+  }
+}
+
+export const settingsStore = new SettingsStore();
+
+/**
+ * Applies saved percentage coordinates & scale to mounted mobile touch controls.
+ */
+export function applyTouchLayoutToRoot(touchRoot: HTMLElement, gameId: GameId): void {
+  const opacity = settingsStore.getTouchOpacity();
+  touchRoot.style.setProperty('--touch-opacity', String(opacity));
+  for (const def of GAME_TOUCH_DEFS[gameId]) {
+    const el = touchRoot.querySelector<HTMLElement>(`[data-control-id="${def.id}"]`);
+    if (!el) continue;
+    const pl = settingsStore.getTouchPlacement(gameId, def.id);
+    el.style.left = `${(pl.xPct * 100).toFixed(2)}%`;
+    el.style.top = `${(pl.yPct * 100).toFixed(2)}%`;
+    el.style.right = 'auto';
+    el.style.bottom = 'auto';
+    el.style.transform = `translate(-50%, -50%) scale(${pl.scale.toFixed(2)})`;
+    el.style.opacity = String(opacity);
+  }
+}

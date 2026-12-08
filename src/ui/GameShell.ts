@@ -1,5 +1,14 @@
+import { isMobilePlatform } from '../engine/Platform';
 import type { GameRegistryEntry, IGameInstance } from '../engine/types';
 import { saveStore } from '../storage/SaveStore';
+import {
+  formatKeyLabel,
+  GAME_KEYBIND_DEFS,
+  settingsStore,
+  type GameId,
+} from '../storage/SettingsStore';
+import { openSettingsModal } from './SettingsModal';
+import { openTouchLayoutEditor } from './TouchLayoutEditor';
 
 export interface GameShellHandle {
   destroy(): void;
@@ -7,7 +16,8 @@ export interface GameShellHandle {
 
 /**
  * Unified In-Game Shell hosting the active game canvas, HUD, touch layer,
- * pause overlay, restart, and Return-to-Menu navigation (zero audio controls).
+ * Pause menu, Settings/Keybinds modal, drag-and-drop Touch Layout Editor,
+ * and mobile Portrait-Rotate guard.
  */
 export function mountGameShell(
   root: HTMLElement,
@@ -15,6 +25,7 @@ export function mountGameShell(
   onExitToMenu: () => void
 ): GameShellHandle {
   const m = entry.meta;
+  const gameId = m.id as GameId;
   saveStore.markPlayed(m.id);
 
   root.innerHTML = `
@@ -24,6 +35,7 @@ export function mountGameShell(
       <div class="shell-touch-root" id="shell-touch-root"></div>
 
       <div class="shell-controls-bar">
+        <button class="btn btn-glass btn-sm" id="shell-settings-btn" title="Settings &amp; Controls">⚙</button>
         <button class="btn btn-glass btn-sm" id="shell-pause-btn" title="Pause (Esc)">⏸ Pause</button>
         <button class="btn btn-glass btn-sm" id="shell-menu-btn" title="Return to Menu">✕ Menu</button>
       </div>
@@ -32,18 +44,29 @@ export function mountGameShell(
         <div class="game-modal-card" style="border-color:${m.accentColor};">
           <h2 class="game-modal-title" style="color:${m.accentColor};">Game Paused</h2>
           <p class="game-modal-sub"><strong>${m.title}</strong> &mdash; ${m.heroName} (${m.heroRole})</p>
-          <div class="modal-grid">
-            ${m.controls
-              .map(
-                (c) => `<div class="modal-grid-item"><strong style="color:${m.accentColor};">${c.keys}</strong><br/>${c.action}</div>`
-              )
-              .join('')}
-          </div>
+          <div class="modal-grid" id="pause-controls-grid"></div>
           <div class="modal-btn-row">
             <button class="btn btn-primary" id="pause-resume-btn">▶ Resume</button>
+            <button class="btn btn-glass" id="pause-settings-btn">⚙ Settings &amp; Controls</button>
+            ${
+              isMobilePlatform()
+                ? `<button class="btn btn-glass" id="pause-touch-btn">✋ Move Buttons</button>`
+                : ''
+            }
             <button class="btn btn-glass" id="pause-restart-btn">↻ Restart</button>
             <button class="btn btn-danger" id="pause-exit-btn">← Exit to Menu</button>
           </div>
+        </div>
+      </div>
+
+      <div class="rotate-landscape-guard" aria-live="polite">
+        <div class="rotate-card">
+          <div style="font-size:38px;margin-bottom:10px;">📱 ↻</div>
+          <h2 class="game-modal-title" style="font-size:20px;">Rotate to Landscape</h2>
+          <p class="game-modal-sub" style="margin-bottom:14px;">
+            Turn your device sideways for the full widescreen battlefield and thumbstick controls.
+          </p>
+          <button class="btn btn-glass btn-sm" id="rotate-exit-btn">← Return to Menu</button>
         </div>
       </div>
     </div>
@@ -54,9 +77,29 @@ export function mountGameShell(
   const hudRoot = root.querySelector<HTMLElement>('#shell-hud-root')!;
   const touchRoot = root.querySelector<HTMLElement>('#shell-touch-root')!;
   const pauseModal = root.querySelector<HTMLElement>('#shell-pause-modal')!;
+  const pauseControlsGrid = root.querySelector<HTMLElement>('#pause-controls-grid')!;
   const pauseBtn = root.querySelector<HTMLButtonElement>('#shell-pause-btn')!;
 
   let instance: IGameInstance | null = null;
+  let closeActiveOverlay: (() => void) | null = null;
+
+  const renderPauseControls = () => {
+    if (isMobilePlatform()) {
+      pauseControlsGrid.innerHTML = `
+        <div class="modal-grid-item"><strong style="color:${m.accentColor};">Touch Controls</strong><br/>Use virtual sticks &amp; buttons in landscape</div>
+        <div class="modal-grid-item"><strong style="color:${m.accentColor};">Customize HUD</strong><br/>Tap <em>Move Buttons</em> to drag &amp; resize controls</div>
+      `;
+      return;
+    }
+    const defs = GAME_KEYBIND_DEFS[gameId];
+    pauseControlsGrid.innerHTML = defs
+      .slice(0, 6)
+      .map(
+        (d) =>
+          `<div class="modal-grid-item"><strong style="color:${m.accentColor};">${formatKeyLabel(settingsStore.getKeybind(gameId, d.action))}</strong><br/>${d.label}</div>`
+      )
+      .join('');
+  };
 
   const resizeCanvas = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -79,37 +122,82 @@ export function mountGameShell(
     },
   });
 
+  const unsubSettings = settingsStore.subscribe(() => {
+    renderPauseControls();
+    instance?.refreshSettings();
+  });
+
+  renderPauseControls();
   resizeCanvas();
   window.addEventListener('resize', resizeCanvas);
   instance.start();
 
-  const togglePause = (force?: boolean) => {
+  const setPauseOverlay = (paused: boolean, showPauseCard = paused) => {
     if (!instance) return;
-    const next = force !== undefined ? force : !instance.isPaused();
-    instance.setPaused(next);
-    pauseModal.style.display = next ? 'flex' : 'none';
-    pauseBtn.textContent = next ? '▶ Resume' : '⏸ Pause';
+    instance.setPaused(paused);
+    pauseModal.style.display = showPauseCard ? 'flex' : 'none';
+    pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+  };
+
+  const launchTouchEditor = () => {
+    if (!instance) return;
+    closeActiveOverlay?.();
+    setPauseOverlay(true, false);
+    instance.ensureTouchControlsMounted();
+    closeActiveOverlay = openTouchLayoutEditor(gameId, touchRoot, () => {
+      closeActiveOverlay = null;
+      instance?.refreshSettings();
+      setPauseOverlay(true, true);
+    });
+  };
+
+  const launchSettings = () => {
+    closeActiveOverlay?.();
+    setPauseOverlay(true, false);
+    closeActiveOverlay = openSettingsModal({
+      initialGameId: gameId,
+      allowTouchEditor: true,
+      onOpenTouchEditor: () => {
+        closeActiveOverlay = null;
+        launchTouchEditor();
+      },
+      onClose: () => {
+        closeActiveOverlay = null;
+        instance?.refreshSettings();
+        setPauseOverlay(true, true);
+      },
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      if (closeActiveOverlay) return; // Let Settings modal handle Esc
       e.preventDefault();
-      togglePause();
+      if (instance) setPauseOverlay(!instance.isPaused());
     }
   };
   window.addEventListener('keydown', onKeyDown);
 
-  pauseBtn.addEventListener('click', () => togglePause());
+  root.querySelector('#shell-settings-btn')?.addEventListener('click', launchSettings);
+  pauseBtn.addEventListener('click', () => {
+    if (instance) setPauseOverlay(!instance.isPaused());
+  });
   root.querySelector('#shell-menu-btn')?.addEventListener('click', () => onExitToMenu());
-  root.querySelector('#pause-resume-btn')?.addEventListener('click', () => togglePause(false));
+  root.querySelector('#rotate-exit-btn')?.addEventListener('click', () => onExitToMenu());
+  root.querySelector('#pause-resume-btn')?.addEventListener('click', () => setPauseOverlay(false, false));
+  root.querySelector('#pause-settings-btn')?.addEventListener('click', launchSettings);
+  root.querySelector('#pause-touch-btn')?.addEventListener('click', launchTouchEditor);
   root.querySelector('#pause-restart-btn')?.addEventListener('click', () => {
-    togglePause(false);
+    setPauseOverlay(false, false);
     instance?.restart();
   });
   root.querySelector('#pause-exit-btn')?.addEventListener('click', () => onExitToMenu());
 
   return {
     destroy() {
+      closeActiveOverlay?.();
+      closeActiveOverlay = null;
+      unsubSettings();
       window.removeEventListener('resize', resizeCanvas);
       window.removeEventListener('keydown', onKeyDown);
       instance?.destroy();

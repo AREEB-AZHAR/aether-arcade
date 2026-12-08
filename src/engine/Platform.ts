@@ -52,3 +52,19 @@ export function getRuntimePlatform(): RuntimePlatform {
 export function isMobilePlatform(): boolean {
   return detectedPlatform === 'mobile';
 }
+
+/**
+ * Best-effort landscape orientation lock for mobile browsers & PWA shells.
+ * (Native Android is already locked via android:screenOrientation="sensorLandscape".)
+ */
+export function requestLandscapeOrientation(): void {
+  if (!isMobilePlatform() || typeof screen === 'undefined') return;
+  const orientation = screen.orientation as ScreenOrientation & {
+    lock?: (orientation: string) => Promise<void>;
+  };
+  if (orientation && typeof orientation.lock === 'function') {
+    orientation.lock('landscape').catch(() => {
+      // Browsers require fullscreen/gesture for orientation.lock; portrait rotate prompt handles fallback
+    });
+  }
+}

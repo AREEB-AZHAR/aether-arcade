@@ -1,10 +1,18 @@
 import { clamp } from './Physics';
 
+export interface VisibleBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
 /**
- * Decoupled World-Space Camera implementing the Master Design Bible architecture:
+ * Decoupled World-Space Camera:
  * - Aim-Lead smooth interpolation
- * - Virtual 720p viewport scaling for Web / Windows / Android parity
+ * - Virtual 720p viewport scaling for Web / Windows / Android landscape parity
  * - Exponential spring-damper trauma shake
+ * - Zero-allocation frustum bounds helper for off-screen rendering & AI culling
  */
 export class Camera {
   public x = 0;
@@ -14,6 +22,7 @@ export class Camera {
   private offsetX = 0;
   private offsetY = 0;
   private referenceHeight: number;
+  private boundsOut: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
 
   constructor(referenceHeight = 720) {
     this.referenceHeight = referenceHeight;
@@ -46,7 +55,6 @@ export class Camera {
     this.x += (tx - this.x) * factor;
     this.y += (ty - this.y) * factor;
 
-    // Exponential trauma decay (from Design Bible: shake *= 0.88 per 60Hz tick)
     if (this.shakeTrauma > 0.05) {
       this.offsetX = (Math.random() - 0.5) * 2 * this.shakeTrauma;
       this.offsetY = (Math.random() - 0.5) * 2 * this.shakeTrauma;
@@ -59,9 +67,8 @@ export class Camera {
   }
 
   public computeScale(viewW: number, viewH: number): number {
-    // Keep consistent tactical visibility on phones, tablets, laptops & 4K monitors
     const raw = Math.min(viewH / this.referenceHeight, viewW / (this.referenceHeight * 1.15));
-    return clamp(raw * 1.08, 0.58, 1.32) * this.zoom;
+    return clamp(raw * 1.08, 0.52, 1.32) * this.zoom;
   }
 
   public applyTransform(ctx: CanvasRenderingContext2D, viewW: number, viewH: number): number {
@@ -73,6 +80,18 @@ export class Camera {
     ctx.scale(scale, scale);
     ctx.translate(-this.x, -this.y);
     return scale;
+  }
+
+  /** Reuses an internal bounds object (zero GC) for fast camera frustum culling */
+  public getVisibleBounds(viewW: number, viewH: number, padding = 120): VisibleBounds {
+    const scale = this.computeScale(viewW, viewH);
+    const halfW = viewW / (2 * scale) + padding;
+    const halfH = viewH / (2 * scale) + padding;
+    this.boundsOut.minX = this.x - halfW;
+    this.boundsOut.maxX = this.x + halfW;
+    this.boundsOut.minY = this.y - halfH;
+    this.boundsOut.maxY = this.y + halfH;
+    return this.boundsOut;
   }
 
   public screenToWorld(

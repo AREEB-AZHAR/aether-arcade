@@ -14,6 +14,7 @@ import {
 import { isMobilePlatform } from '../../engine/Platform';
 import { drawKaelen, drawSiegeEnemy } from '../../engine/SpriteRenderer';
 import type { Circle, GameContext, GameMetadata, IGameInstance, Rect } from '../../engine/types';
+import { applyTouchLayoutToRoot, formatKeyLabel, settingsStore } from '../../storage/SettingsStore';
 
 interface Outpost {
   id: number;
@@ -80,7 +81,13 @@ export class ChronoSiegeGame implements IGameInstance {
     trees: Array<{ x: number; y: number; r: number; trunkR: number }>;
   };
   private treeTrunks: Circle[] = [];
-  private hudEls: { hp: HTMLElement | null; dash: HTMLElement | null } = { hp: null, dash: null };
+  private touchMounted = false;
+  private binds = settingsStore.getAllKeybinds('chrono-siege');
+  private hudEls: { hp: HTMLElement | null; dash: HTMLElement | null; legend: HTMLElement | null } = {
+    hp: null,
+    dash: null,
+    legend: null,
+  };
 
   private over = false;
   private started = false;
@@ -158,13 +165,9 @@ export class ChronoSiegeGame implements IGameInstance {
         </div>
       </div>
 
-      <div class="hud-panel controls-legend">
-        <div><kbd>W A S D</kbd> Move &nbsp;|&nbsp; <kbd>Space</kbd> Ranger Roll</div>
-        <div><kbd>L-Click</kbd> Fire / Yank &nbsp;|&nbsp; <kbd>R-Click / E</kbd> Recall Bolt</div>
-        <div><kbd>Q</kbd> Drop Spike Trap (Crafts on Kills)</div>
-      </div>
+      <div class="hud-panel controls-legend" id="cs-legend"></div>
 
-      <div class="hud-panel" style="position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:14px;font-size:11px;font-weight:800;border-color:rgba(52,211,153,0.32);">
+      <div class="hud-panel" style="position:fixed;bottom:10px;left:50%;transform:translateX(-50%);display:flex;gap:12px;font-size:10.5px;font-weight:800;border-color:rgba(52,211,153,0.32);">
         <span id="cs-upg-light" style="color:#64748b;">⚡ LIGHTNING TETHER</span>
         <span id="cs-upg-exp" style="color:#64748b;">💥 DETONATOR YANK</span>
         <span style="color:#6ee7b7;">🪤 TRAPS: <span id="cs-traps">2</span></span>
@@ -173,38 +176,30 @@ export class ChronoSiegeGame implements IGameInstance {
       <div id="cs-modal" class="game-modal-overlay" style="display:none;"></div>
     `;
 
-    this.gctx.touchRoot.innerHTML = `
-      <div id="cs-t-move" class="touch-stick touch-stick-left"><div class="stick-knob"></div></div>
-      <div id="cs-t-aim" class="touch-stick touch-stick-right"><div class="stick-knob"></div></div>
-      <button id="cs-t-yank" class="touch-btn round" style="bottom:226px;right:24px;background:linear-gradient(135deg,#d97706,#f59e0b);color:#090d16;border-color:#fef3c7;">YANK</button>
-      <button id="cs-t-roll" class="touch-btn round" style="bottom:226px;right:96px;background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">ROLL</button>
-      <button id="cs-t-trap" class="touch-btn round" style="bottom:298px;right:24px;border-color:#34d399;">TRAP</button>
-    `;
-
     this.hudEls = {
       hp: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-hp'),
       dash: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-dash'),
+      legend: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-legend'),
     };
+    this.syncControlsLegend();
+    if (isMobilePlatform()) {
+      this.ensureTouchControlsMounted();
+    }
   }
 
-  private setupInputs(): void {
-    this.input.onKeyDown((k) => {
-      if (!this.started || this.over || this.loop.isPaused()) return;
-      if (k === ' ') this.triggerDash();
-      if (k === 'e') this.recallBolt();
-      if (k === 'q') this.placeSpikeTrap();
-    });
-
-    this.input.onMouseDown((btn) => {
-      if (!this.started || this.over || this.loop.isPaused()) return;
-      if (btn === 0) {
-        if (this.bolt.state === 'LOADED') this.fireBolt();
-        else this.recallBolt();
-      } else if (btn === 2) {
-        this.recallBolt();
-      }
-    });
-
+  public ensureTouchControlsMounted(): void {
+    if (this.touchMounted) {
+      applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege');
+      return;
+    }
+    this.touchMounted = true;
+    this.gctx.touchRoot.innerHTML = `
+      <div id="cs-t-move" data-control-id="moveStick" class="touch-stick"><div class="stick-knob"></div></div>
+      <div id="cs-t-aim" data-control-id="aimStick" class="touch-stick"><div class="stick-knob"></div></div>
+      <button id="cs-t-yank" data-control-id="yank" class="touch-btn round" style="background:linear-gradient(135deg,#d97706,#f59e0b);color:#090d16;border-color:#fef3c7;">YANK</button>
+      <button id="cs-t-roll" data-control-id="roll" class="touch-btn round" style="background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">ROLL</button>
+      <button id="cs-t-trap" data-control-id="trap" class="touch-btn round" style="border-color:#34d399;">TRAP</button>
+    `;
     const moveStick = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-move');
     const aimStick = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-aim');
     const yankBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-yank');
@@ -220,6 +215,39 @@ export class ChronoSiegeGame implements IGameInstance {
     if (yankBtn) this.input.bindTapButton(yankBtn, () => this.recallBolt());
     if (rollBtn) this.input.bindTapButton(rollBtn, () => this.triggerDash());
     if (trapBtn) this.input.bindTapButton(trapBtn, () => this.placeSpikeTrap());
+    applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege');
+  }
+
+  private syncControlsLegend(): void {
+    this.binds = settingsStore.getAllKeybinds('chrono-siege');
+    const b = this.binds;
+    if (this.hudEls.legend) {
+      const mv = `${formatKeyLabel(b.moveUp)} ${formatKeyLabel(b.moveLeft)} ${formatKeyLabel(b.moveDown)} ${formatKeyLabel(b.moveRight)}`;
+      this.hudEls.legend.innerHTML = `
+        <div><kbd>${mv}</kbd> Move &nbsp;|&nbsp; <kbd>${formatKeyLabel(b.roll)}</kbd> Ranger Roll</div>
+        <div><kbd>L-Click</kbd> Fire / Yank &nbsp;|&nbsp; <kbd>R-Click / ${formatKeyLabel(b.recall)}</kbd> Recall Bolt</div>
+        <div><kbd>${formatKeyLabel(b.trap)}</kbd> Drop Spike Trap (Crafts on Kills)</div>
+      `;
+    }
+  }
+
+  private setupInputs(): void {
+    this.input.onKeyDown((k) => {
+      if (!this.started || this.over || this.loop.isPaused()) return;
+      if (k === this.binds.roll) this.triggerDash();
+      if (k === this.binds.recall) this.recallBolt();
+      if (k === this.binds.trap) this.placeSpikeTrap();
+    });
+
+    this.input.onMouseDown((btn) => {
+      if (!this.started || this.over || this.loop.isPaused()) return;
+      if (btn === 0) {
+        if (this.bolt.state === 'LOADED') this.fireBolt();
+        else this.recallBolt();
+      } else if (btn === 2) {
+        this.recallBolt();
+      }
+    });
   }
 
   private initRun(): void {
@@ -413,7 +441,7 @@ export class ChronoSiegeGame implements IGameInstance {
 
   private triggerDash(): void {
     if (this.player.dashCd > 0) return;
-    const mv = this.input.getMoveVector();
+    const mv = this.input.getMoveVector(this.binds.moveUp, this.binds.moveDown, this.binds.moveLeft, this.binds.moveRight);
     const len = Math.hypot(mv.x, mv.y);
     const dx = len > 0.05 ? mv.x / len : this.player.aimX;
     const dy = len > 0.05 ? mv.y / len : this.player.aimY;
@@ -478,7 +506,7 @@ export class ChronoSiegeGame implements IGameInstance {
     p.dashTime = Math.max(0, p.dashTime - dt);
     p.invuln = Math.max(0, p.invuln - dt);
 
-    const mv = this.input.getMoveVector();
+    const mv = this.input.getMoveVector(this.binds.moveUp, this.binds.moveDown, this.binds.moveLeft, this.binds.moveRight);
     if (p.dashTime <= 0) {
       p.vx += (mv.x * 285 - p.vx) * Math.min(1, dt * 15);
       p.vy += (mv.y * 285 - p.vy) * Math.min(1, dt * 15);
@@ -594,15 +622,21 @@ export class ChronoSiegeGame implements IGameInstance {
       }
     }
 
-    // Enemies (Aggro-gated by visible detection range!)
+    // Enemies (Squared-distance sleep culling + visible range aggro gating!)
     for (let i = this.world.enemies.length - 1; i >= 0; i--) {
       const e = this.world.enemies[i];
+      const dx = p.x - e.x;
+      const dy = p.y - e.y;
+      const distSq = dx * dx + dy * dy;
+      const sleepR = e.detectRange * 1.45;
+      if (!e.alerted && distSq > sleepR * sleepR) {
+        continue;
+      }
+
       e.hitCd = Math.max(0, e.hitCd - dt);
       e.flash = Math.max(0, e.flash - dt);
 
-      const dx = p.x - e.x;
-      const dy = p.y - e.y;
-      const dist = Math.hypot(dx, dy);
+      const dist = Math.sqrt(distSq);
 
       if (dist <= e.detectRange && !e.alerted) {
         e.alerted = true;
@@ -791,6 +825,7 @@ export class ChronoSiegeGame implements IGameInstance {
 
   private endRun(won: boolean): void {
     this.over = true;
+    this.loop.setPaused(true);
     this.gctx.recordRunResult(won, won ? `${this.elapsed.toFixed(1)}s` : undefined, this.elapsed, true);
     this.showModal({ won });
   }
@@ -801,6 +836,8 @@ export class ChronoSiegeGame implements IGameInstance {
 
     ctx.save();
     this.camera.applyTransform(ctx, this.viewW, this.viewH);
+
+    const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160);
 
     // 1. Cobblestone Valley Roads
     ctx.strokeStyle = '#1d2b22';
@@ -855,8 +892,11 @@ export class ChronoSiegeGame implements IGameInstance {
       ctx.fill();
     }
 
-    // 4. Explosive Alchemical Barrels
+    // 4. Explosive Alchemical Barrels (frustum culled)
     for (const br of this.world.barrels) {
+      if (br.x + 20 < bounds.minX || br.x - 20 > bounds.maxX || br.y + 20 < bounds.minY || br.y - 20 > bounds.maxY) {
+        continue;
+      }
       ctx.fillStyle = '#dc2626';
       ctx.strokeStyle = '#fca5a5';
       ctx.lineWidth = 2;
@@ -870,8 +910,11 @@ export class ChronoSiegeGame implements IGameInstance {
       ctx.fillText('!', br.x, br.y + 4);
     }
 
-    // 5. Stone Bastion Walls with Bevel Depth
+    // 5. Stone Bastion Walls with Bevel Depth (frustum culled)
     for (const w of this.world.walls) {
+      if (w.x + w.w < bounds.minX || w.x > bounds.maxX || w.y + w.h < bounds.minY || w.y > bounds.maxY) {
+        continue;
+      }
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(w.x + 3, w.y + 5, w.w, w.h);
       ctx.fillStyle = '#1e293b';
@@ -881,8 +924,12 @@ export class ChronoSiegeGame implements IGameInstance {
       ctx.strokeRect(w.x, w.y, w.w, w.h);
     }
 
-    // 6. Enemies (Pixel-Art Tileset)
+    // 6. Enemies (Pixel-Art Tileset, frustum culled)
     for (const e of this.world.enemies) {
+      const pad = e.detectRange + 40;
+      if (e.x + pad < bounds.minX || e.x - pad > bounds.maxX || e.y + pad < bounds.minY || e.y - pad > bounds.maxY) {
+        continue;
+      }
       drawSiegeEnemy(ctx, e, nowSec);
     }
 
@@ -947,6 +994,9 @@ export class ChronoSiegeGame implements IGameInstance {
     }
 
     for (const tr of this.world.trees) {
+      if (tr.x + tr.r < bounds.minX || tr.x - tr.r > bounds.maxX || tr.y + tr.r < bounds.minY || tr.y - tr.r > bounds.maxY) {
+        continue;
+      }
       const sway = Math.sin(nowSec * 1.4 + tr.x * 0.01) * 1.6;
       // Solid tree trunk hitbox base
       ctx.fillStyle = '#3b2415';
@@ -968,7 +1018,7 @@ export class ChronoSiegeGame implements IGameInstance {
       ctx.fill();
     }
 
-    this.fx.render(ctx);
+    this.fx.render(ctx, bounds);
     ctx.restore();
 
     this.drawValleyRadar(ctx);
@@ -976,9 +1026,9 @@ export class ChronoSiegeGame implements IGameInstance {
 
   private drawValleyRadar(ctx: CanvasRenderingContext2D): void {
     const isMobile = isMobilePlatform();
-    const rx = 58;
-    const ry = this.viewH - (isMobile ? 255 : 64);
-    const rr = 42;
+    const rr = isMobile ? 30 : 42;
+    const rx = isMobile ? 46 : 58;
+    const ry = isMobile ? 128 : this.viewH - 64;
     ctx.save();
     ctx.fillStyle = 'rgba(11, 20, 15, 0.85)';
     ctx.strokeStyle = 'rgba(52, 211, 153, 0.38)';
@@ -1007,6 +1057,7 @@ export class ChronoSiegeGame implements IGameInstance {
 
   public start(): void {
     this.loop.start();
+    if (!this.started) this.loop.setPaused(true);
   }
 
   public restart(): void {
@@ -1014,6 +1065,7 @@ export class ChronoSiegeGame implements IGameInstance {
     this.started = true;
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#cs-modal');
     if (modal) modal.style.display = 'none';
+    this.loop.setPaused(false);
   }
 
   public setPaused(paused: boolean): void {
@@ -1024,9 +1076,16 @@ export class ChronoSiegeGame implements IGameInstance {
     return this.loop.isPaused();
   }
 
+  public refreshSettings(): void {
+    this.syncControlsLegend();
+    if (this.touchMounted) applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege');
+    if (this.loop.isPaused()) this.loop.renderOnce();
+  }
+
   public resize(viewW: number, viewH: number): void {
     this.viewW = viewW;
     this.viewH = viewH;
+    if (this.loop.isPaused()) this.loop.renderOnce();
   }
 
   public destroy(): void {

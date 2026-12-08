@@ -18,8 +18,24 @@ export function mountCardArtwork(canvas: HTMLCanvasElement, gameId: string): () 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   let rafId = 0;
+  let visible = true;
+  let hidden = document.hidden;
+
+  const schedule = () => {
+    if (rafId !== 0 || !visible || hidden) return;
+    rafId = requestAnimationFrame(drawFrame);
+  };
+
+  const stop = () => {
+    if (rafId !== 0) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  };
 
   const drawFrame = (nowMs: number) => {
+    rafId = 0;
+    if (!visible || hidden) return;
     const t = nowMs / 1000;
     ctx.clearRect(0, 0, w, h);
 
@@ -31,11 +47,35 @@ export function mountCardArtwork(canvas: HTMLCanvasElement, gameId: string): () 
       drawChronoSiegePreview(ctx, w, h, t);
     }
 
-    rafId = requestAnimationFrame(drawFrame);
+    schedule();
   };
 
-  rafId = requestAnimationFrame(drawFrame);
-  return () => cancelAnimationFrame(rafId);
+  let observer: IntersectionObserver | null = null;
+  if (typeof IntersectionObserver !== 'undefined') {
+    observer = new IntersectionObserver(
+      (entries) => {
+        visible = entries[0]?.isIntersecting ?? true;
+        if (visible) schedule();
+        else stop();
+      },
+      { threshold: 0.05 }
+    );
+    observer.observe(canvas);
+  }
+
+  const onVis = () => {
+    hidden = document.hidden;
+    if (hidden) stop();
+    else schedule();
+  };
+  document.addEventListener('visibilitychange', onVis);
+
+  schedule();
+  return () => {
+    stop();
+    observer?.disconnect();
+    document.removeEventListener('visibilitychange', onVis);
+  };
 }
 
 function drawRuneslingerPreview(ctx: CanvasRenderingContext2D, w: number, h: number, t: number): void {

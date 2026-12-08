@@ -97,11 +97,21 @@ export class InputManager {
     return !!this.keys[key.toLowerCase()];
   }
 
-  public getMoveVector(): { x: number; y: number } {
-    let mx = (this.isDown('d') || this.isDown('arrowright') ? 1 : 0) - (this.isDown('a') || this.isDown('arrowleft') ? 1 : 0) + this.touch.moveX;
-    let my = (this.isDown('s') || this.isDown('arrowdown') ? 1 : 0) - (this.isDown('w') || this.isDown('arrowup') ? 1 : 0) + this.touch.moveY;
+  public getMoveVector(
+    upKey = 'w',
+    downKey = 's',
+    leftKey = 'a',
+    rightKey = 'd'
+  ): { x: number; y: number } {
+    let mx =
+      (this.isDown(rightKey) || this.isDown('arrowright') ? 1 : 0) -
+      (this.isDown(leftKey) || this.isDown('arrowleft') ? 1 : 0) +
+      this.touch.moveX;
+    let my =
+      (this.isDown(downKey) || this.isDown('arrowdown') ? 1 : 0) -
+      (this.isDown(upKey) || this.isDown('arrowup') ? 1 : 0) +
+      this.touch.moveY;
 
-    // Optional Gamepad left stick
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const pad = pads && pads[0];
     if (pad) {
@@ -131,19 +141,19 @@ export class InputManager {
       const dx = cx - sx;
       const dy = cy - sy;
       const len = Math.hypot(dx, dy);
-      const maxR = 44;
+      const maxR = 40;
       const clampedR = Math.min(len, maxR);
-      const nx = len > 6 ? dx / len : 0;
-      const ny = len > 6 ? dy / len : 0;
+      const nx = len > 5 ? dx / len : 0;
+      const ny = len > 5 ? dy / len : 0;
 
       if (knob) {
         knob.style.transform = `translate(${nx * clampedR}px, ${ny * clampedR}px)`;
       }
 
       if (mode === 'move') {
-        this.touch.moveX = len > 6 ? (dx / Math.max(len, maxR)) : 0;
-        this.touch.moveY = len > 6 ? (dy / Math.max(len, maxR)) : 0;
-      } else if (len > 8) {
+        this.touch.moveX = len > 5 ? dx / Math.max(len, maxR) : 0;
+        this.touch.moveY = len > 5 ? dy / Math.max(len, maxR) : 0;
+      } else if (len > 7) {
         this.touch.aimX = nx;
         this.touch.aimY = ny;
         this.touch.aiming = true;
@@ -155,6 +165,7 @@ export class InputManager {
       el,
       'touchstart',
       (e) => {
+        if (el.dataset.editing === 'true') return;
         const te = e as TouchEvent;
         te.preventDefault();
         const t = te.changedTouches[0];
@@ -172,6 +183,7 @@ export class InputManager {
       el,
       'touchmove',
       (e) => {
+        if (el.dataset.editing === 'true') return;
         const te = e as TouchEvent;
         te.preventDefault();
         for (const t of Array.from(te.changedTouches)) {
@@ -203,15 +215,17 @@ export class InputManager {
     this.addListener(el, 'touchcancel', end);
   }
 
-  public bindHoldButton(el: HTMLElement, keyName: string): void {
+  public bindHoldButton(el: HTMLElement, onStateChange: (held: boolean) => void): void {
     const start = (e: Event) => {
+      if (el.dataset.editing === 'true') return;
       e.preventDefault();
-      this.keys[keyName] = true;
+      onStateChange(true);
       el.classList.add('pressed');
     };
     const stop = (e: Event) => {
+      if (el.dataset.editing === 'true') return;
       e.preventDefault();
-      this.keys[keyName] = false;
+      onStateChange(false);
       el.classList.remove('pressed');
     };
     this.addListener(el, 'touchstart', start, { passive: false });
@@ -224,6 +238,7 @@ export class InputManager {
 
   public bindTapButton(el: HTMLElement, onTap: () => void): void {
     const fire = (e: Event) => {
+      if (el.dataset.editing === 'true') return;
       e.preventDefault();
       el.classList.add('pressed');
       onTap();

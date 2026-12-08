@@ -4,7 +4,7 @@
   "description": "Unified cross-platform arcade featuring Runeslinger, Aether-Clock Citadel, and Chrono-Siege.",
   "start_url": "./",
   "display": "standalone",
-  "orientation": "any",
+  "orientation": "landscape",
   "background_color": "#080a14",
   "theme_color": "#0c1022",
   "icons": [

@@ -1,0 +1,181 @@
+import { isMobilePlatform } from '../engine/Platform';
+import {
+  formatKeyLabel,
+  GAME_KEYBIND_DEFS,
+  settingsStore,
+  type GameId,
+} from '../storage/SettingsStore';
+
+const GAME_TITLES: Record<GameId, string> = {
+  runeslinger: 'Runeslinger',
+  'aether-clock': 'Aether-Clock',
+  'chrono-siege': 'Chrono-Siege',
+};
+
+export interface SettingsModalOptions {
+  initialGameId?: GameId;
+  allowTouchEditor?: boolean;
+  onOpenTouchEditor?: () => void;
+  onClose?: () => void;
+}
+
+/**
+ * Unified Settings & Controls Modal:
+ * - Toggle Enemy Detection Range visibility (all games)
+ * - Customize per-game Keyboard Keybinds (desktop)
+ * - Launch drag-and-drop Touch Layout Editor (mobile / in-game)
+ */
+export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
+  let activeGame: GameId = opts.initialGameId ?? 'runeslinger';
+  let listeningAction: string | null = null;
+
+  const overlay = document.createElement('div');
+  overlay.className = 'game-modal-overlay settings-overlay';
+  document.body.appendChild(overlay);
+
+  const onCaptureKey = (e: KeyboardEvent) => {
+    if (!listeningAction) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      listeningAction = null;
+      render();
+      return;
+    }
+    const key = e.key.toLowerCase();
+    settingsStore.setKeybind(activeGame, listeningAction, key);
+    listeningAction = null;
+    render();
+  };
+  window.addEventListener('keydown', onCaptureKey, true);
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    listeningAction = null;
+    window.removeEventListener('keydown', onCaptureKey, true);
+    overlay.remove();
+    opts.onClose?.();
+  };
+
+  const render = () => {
+    const showRange = settingsStore.getShowEnemyRange();
+    const defs = GAME_KEYBIND_DEFS[activeGame];
+    const isMobile = isMobilePlatform();
+
+    overlay.innerHTML = `
+      <div class="game-modal-card settings-card">
+        <div class="settings-head">
+          <h2 class="game-modal-title" style="margin:0;font-size:22px;">Settings &amp; Controls</h2>
+          <button class="btn btn-glass btn-sm" id="st-close">✕ Close</button>
+        </div>
+
+        <div class="settings-section">
+          <label class="toggle-row" for="st-range-toggle">
+            <div>
+              <div class="toggle-title">Show Enemy Detection Range</div>
+              <div class="toggle-sub">Display aggro range circles &amp; guard sight cones around enemies</div>
+            </div>
+            <input type="checkbox" id="st-range-toggle" class="toggle-checkbox" ${showRange ? 'checked' : ''} />
+          </label>
+        </div>
+
+        ${
+          opts.allowTouchEditor
+            ? `
+            <div class="settings-section">
+              <div class="toggle-row">
+                <div>
+                  <div class="toggle-title">Touch Button Layout</div>
+                  <div class="toggle-sub">Drag, reposition &amp; resize virtual sticks and buttons to your ideal spot</div>
+                </div>
+                <button class="btn btn-primary btn-sm" id="st-open-touch-editor">Customize HUD</button>
+              </div>
+            </div>
+            `
+            : ''
+        }
+
+        ${
+          !isMobile
+            ? `
+            <div class="settings-section">
+              <div class="keybind-header-row">
+                <div class="toggle-title">Keyboard Keybinds</div>
+                <div class="keybind-tabs">
+                  ${(['runeslinger', 'aether-clock', 'chrono-siege'] as GameId[])
+                    .map(
+                      (gid) => `
+                      <button class="filter-chip ${activeGame === gid ? 'active' : ''}" data-st-game="${gid}">
+                        ${GAME_TITLES[gid]}
+                      </button>`
+                    )
+                    .join('')}
+                </div>
+              </div>
+
+              <div class="keybind-list">
+                ${defs
+                  .map((d) => {
+                    const bound = settingsStore.getKeybind(activeGame, d.action);
+                    const isListening = listeningAction === d.action;
+                    return `
+                      <div class="keybind-row">
+                        <span class="keybind-label">${d.label}</span>
+                        <button class="keybind-btn ${isListening ? 'listening' : ''}" data-bind-action="${d.action}">
+                          ${isListening ? 'Press any key...' : formatKeyLabel(bound)}
+                        </button>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+
+              <div class="keybind-footer">
+                <span style="font-size:11px;color:#94a3b8;">Click any key badge to rebind (Esc cancels)</span>
+                <button class="btn btn-glass btn-sm" id="st-reset-keys">Reset ${GAME_TITLES[activeGame]} Keys</button>
+              </div>
+            </div>
+            `
+            : ''
+        }
+      </div>
+    `;
+
+    overlay.querySelector('#st-close')?.addEventListener('click', close);
+
+    overlay.querySelector<HTMLInputElement>('#st-range-toggle')?.addEventListener('change', (e) => {
+      settingsStore.setShowEnemyRange((e.target as HTMLInputElement).checked);
+    });
+
+    overlay.querySelector('#st-open-touch-editor')?.addEventListener('click', () => {
+      close();
+      opts.onOpenTouchEditor?.();
+    });
+
+    overlay.querySelectorAll<HTMLButtonElement>('[data-st-game]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeGame = btn.dataset.stGame as GameId;
+        listeningAction = null;
+        render();
+      });
+    });
+
+    overlay.querySelectorAll<HTMLButtonElement>('[data-bind-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        listeningAction = btn.dataset.bindAction ?? null;
+        render();
+      });
+    });
+
+    overlay.querySelector('#st-reset-keys')?.addEventListener('click', () => {
+      settingsStore.resetKeybinds(activeGame);
+      listeningAction = null;
+      render();
+    });
+  };
+
+  render();
+  return close;
+}

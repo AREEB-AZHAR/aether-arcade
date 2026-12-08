@@ -163,9 +163,21 @@ export class ParticleSystem {
     }
   }
 
-  public render(ctx: CanvasRenderingContext2D): void {
-    // Shockwave rings
+  public render(
+    ctx: CanvasRenderingContext2D,
+    bounds?: { minX: number; maxX: number; minY: number; maxY: number }
+  ): void {
+    // Shockwave rings (frustum culled)
     for (const r of this.rings) {
+      if (
+        bounds &&
+        (r.x + r.radius < bounds.minX ||
+          r.x - r.radius > bounds.maxX ||
+          r.y + r.radius < bounds.minY ||
+          r.y - r.radius > bounds.maxY)
+      ) {
+        continue;
+      }
       const alpha = Math.max(0, r.life / r.maxLife);
       ctx.save();
       ctx.globalAlpha = alpha * 0.85;
@@ -177,8 +189,14 @@ export class ParticleSystem {
       ctx.restore();
     }
 
-    // Particles
+    // Particles (frustum culled)
     for (const pt of this.particles) {
+      if (
+        bounds &&
+        (pt.x < bounds.minX || pt.x > bounds.maxX || pt.y < bounds.minY || pt.y > bounds.maxY)
+      ) {
+        continue;
+      }
       const alpha = Math.max(0, pt.life / pt.maxLife);
       ctx.globalAlpha = alpha;
       ctx.fillStyle = pt.color;
@@ -191,6 +209,12 @@ export class ParticleSystem {
     // Floating callouts
     ctx.textAlign = 'center';
     for (const ft of this.texts) {
+      if (
+        bounds &&
+        (ft.x < bounds.minX || ft.x > bounds.maxX || ft.y < bounds.minY || ft.y > bounds.maxY)
+      ) {
+        continue;
+      }
       const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.6);
       const fontSize = Math.round(13 * ft.scale);
       ctx.font = `900 ${fontSize}px Inter, sans-serif`;

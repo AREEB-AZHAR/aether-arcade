@@ -66,6 +66,8 @@ export interface IGameInstance {
   restart(): void;
   setPaused(paused: boolean): void;
   isPaused(): boolean;
+  refreshSettings(): void;
+  ensureTouchControlsMounted(): void;
   resize(viewW: number, viewH: number): void;
   destroy(): void;
 }

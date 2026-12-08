@@ -7,6 +7,7 @@ import { hasLineOfSight, movePlatformerBody, segmentIntersectsRect } from '../..
 import { isMobilePlatform } from '../../engine/Platform';
 import { drawCitadelEnemy, drawSeraphina } from '../../engine/SpriteRenderer';
 import type { GameContext, GameMetadata, IGameInstance, Platform, Rect } from '../../engine/types';
+import { applyTouchLayoutToRoot, formatKeyLabel, settingsStore } from '../../storage/SettingsStore';
 
 interface Room {
   x: number;
@@ -46,6 +47,7 @@ interface CitadelEnemy {
   alerted: boolean;
   loseSightTimer: number;
   dealtHit: boolean;
+  cachedSeesPlayer: boolean;
 }
 
 interface EnemyOrb {
@@ -119,16 +121,22 @@ export class AetherClockGame implements IGameInstance {
   private over = false;
   private started = false;
   private gateWarnCd = 0;
+  private simTick = 0;
+  private touchMounted = false;
+  private touchHoldLeft = false;
+  private touchHoldRight = false;
+  private binds = settingsStore.getAllKeybinds('aether-clock');
   private lastWingName = '';
   private hudEls: {
     hp: HTMLElement | null;
     ammo: HTMLElement | null;
     timer: HTMLElement | null;
     wing: HTMLElement | null;
+    legend: HTMLElement | null;
     miniCanvas: HTMLCanvasElement | null;
     miniCtx: CanvasRenderingContext2D | null;
     miniCard: HTMLElement | null;
-  } = { hp: null, ammo: null, timer: null, wing: null, miniCanvas: null, miniCtx: null, miniCard: null };
+  } = { hp: null, ammo: null, timer: null, wing: null, legend: null, miniCanvas: null, miniCtx: null, miniCard: null };
 
   private player = {
     x: 0,
@@ -201,56 +209,100 @@ export class AetherClockGame implements IGameInstance {
         GRAND NAVE — CENTRAL SANCTUM
       </div>
 
-      <div class="hud-panel controls-legend">
-        <div><kbd>A D</kbd> Run &nbsp;|&nbsp; <kbd>W / Space</kbd> Jump &nbsp;|&nbsp; <kbd>S</kbd> Drop</div>
-        <div><kbd>L-Click</kbd> Flintlock Recoil &nbsp;|&nbsp; <kbd>R-Click / E</kbd> Rapier</div>
-        <div><kbd>Shift</kbd> Dash / Phase &nbsp;|&nbsp; <kbd>R</kbd> Rewind Loop</div>
-      </div>
+      <div class="hud-panel controls-legend" id="ac-legend"></div>
 
-      <div id="ac-minimap-card" class="hud-panel" style="position:fixed;bottom:14px;left:14px;padding:7px;border-color:rgba(217,119,6,0.38);">
-        <div style="font-size:9px;font-weight:800;letter-spacing:0.1em;color:#fbbf24;text-align:center;margin-bottom:4px;">CITADEL MAP</div>
-        <canvas id="ac-minimap" width="176" height="108" style="display:block;"></canvas>
+      <div id="ac-minimap-card" class="hud-panel" style="position:fixed;bottom:14px;left:14px;padding:6px;border-color:rgba(217,119,6,0.38);">
+        <div style="font-size:8.5px;font-weight:800;letter-spacing:0.1em;color:#fbbf24;text-align:center;margin-bottom:3px;">CITADEL MAP</div>
+        <canvas id="ac-minimap" width="160" height="98" style="display:block;"></canvas>
       </div>
 
       <div id="ac-modal" class="game-modal-overlay" style="display:none;"></div>
     `;
 
-    this.gctx.touchRoot.innerHTML = `
-      <button id="ac-t-left" class="touch-btn" style="bottom:18px;left:16px;">◀</button>
-      <button id="ac-t-right" class="touch-btn" style="bottom:18px;left:88px;">▶</button>
-      <button id="ac-t-drop" class="touch-btn" style="bottom:88px;left:52px;height:46px;">DROP</button>
-      <button id="ac-t-slash" class="touch-btn" style="bottom:18px;right:214px;border-color:#fef08a;">RAPIER</button>
-      <button id="ac-t-shoot" class="touch-btn" style="bottom:18px;right:146px;border-color:#f59e0b;">MUSKET</button>
-      <button id="ac-t-dash" class="touch-btn" style="bottom:18px;right:78px;border-color:#38bdf8;">DASH</button>
-      <button id="ac-t-jump" class="touch-btn" style="bottom:18px;right:12px;border-color:#34d399;">JUMP</button>
-    `;
-
     const miniCanvas = this.gctx.hudRoot.querySelector<HTMLCanvasElement>('#ac-minimap');
     const miniCard = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-minimap-card');
-    if (miniCard) miniCard.style.bottom = isMobilePlatform() ? '146px' : '14px';
+    if (miniCard && isMobilePlatform()) {
+      miniCard.style.bottom = 'auto';
+      miniCard.style.top = '78px';
+      miniCard.style.left = '12px';
+      if (miniCanvas) {
+        miniCanvas.width = 116;
+        miniCanvas.height = 70;
+      }
+    }
     this.hudEls = {
       hp: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-hp'),
       ammo: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-ammo'),
       timer: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-timer'),
       wing: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-wing'),
+      legend: this.gctx.hudRoot.querySelector<HTMLElement>('#ac-legend'),
       miniCanvas,
       miniCtx: miniCanvas ? miniCanvas.getContext('2d') : null,
       miniCard,
     };
+    this.syncControlsLegend();
+    if (isMobilePlatform()) {
+      this.ensureTouchControlsMounted();
+    }
+  }
+
+  public ensureTouchControlsMounted(): void {
+    if (this.touchMounted) {
+      applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock');
+      return;
+    }
+    this.touchMounted = true;
+    this.gctx.touchRoot.innerHTML = `
+      <button id="ac-t-left" data-control-id="left" class="touch-btn">◀</button>
+      <button id="ac-t-right" data-control-id="right" class="touch-btn">▶</button>
+      <button id="ac-t-drop" data-control-id="drop" class="touch-btn" style="height:44px;">DROP</button>
+      <button id="ac-t-slash" data-control-id="slash" class="touch-btn" style="border-color:#fef08a;">RAPIER</button>
+      <button id="ac-t-shoot" data-control-id="shoot" class="touch-btn" style="border-color:#f59e0b;">MUSKET</button>
+      <button id="ac-t-dash" data-control-id="dash" class="touch-btn" style="border-color:#38bdf8;">DASH</button>
+      <button id="ac-t-jump" data-control-id="jump" class="touch-btn" style="border-color:#34d399;">JUMP</button>
+    `;
+    const left = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-left');
+    const right = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-right');
+    const drop = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-drop');
+    const slash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-slash');
+    const shoot = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-shoot');
+    const dash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-dash');
+    const jump = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-jump');
+
+    if (left) this.input.bindHoldButton(left, (held) => { this.touchHoldLeft = held; });
+    if (right) this.input.bindHoldButton(right, (held) => { this.touchHoldRight = held; });
+    if (drop) this.input.bindTapButton(drop, () => { this.player.dropThroughTimer = 0.24; });
+    if (slash) this.input.bindTapButton(slash, () => this.triggerRapierSlash());
+    if (shoot) this.input.bindTapButton(shoot, () => this.fireFlintlock());
+    if (dash) this.input.bindTapButton(dash, () => this.triggerDashOrPhase());
+    if (jump) this.input.bindTapButton(jump, () => this.bufferJump());
+    applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock');
+  }
+
+  private syncControlsLegend(): void {
+    this.binds = settingsStore.getAllKeybinds('aether-clock');
+    const b = this.binds;
+    if (this.hudEls.legend) {
+      this.hudEls.legend.innerHTML = `
+        <div><kbd>${formatKeyLabel(b.moveLeft)} ${formatKeyLabel(b.moveRight)}</kbd> Run &nbsp;|&nbsp; <kbd>${formatKeyLabel(b.jump)} / Space</kbd> Jump &nbsp;|&nbsp; <kbd>${formatKeyLabel(b.drop)}</kbd> Drop</div>
+        <div><kbd>L-Click</kbd> Flintlock Recoil &nbsp;|&nbsp; <kbd>R-Click / ${formatKeyLabel(b.rapier)}</kbd> Rapier</div>
+        <div><kbd>${formatKeyLabel(b.dash)}</kbd> Dash / Phase &nbsp;|&nbsp; <kbd>${formatKeyLabel(b.rewind)}</kbd> Rewind Loop</div>
+      `;
+    }
   }
 
   private setupInputs(): void {
     this.input.onKeyDown((k) => {
       if (!this.started || this.over || this.loop.isPaused()) return;
-      if (k === 'w' || k === ' ' || k === 'arrowup') this.bufferJump();
-      if (k === 's' || k === 'arrowdown') this.player.dropThroughTimer = 0.22;
-      if (k === 'shift') this.triggerDashOrPhase();
-      if (k === 'e') this.triggerRapierSlash();
-      if (k === 'r') this.triggerLoopCollapse('TIME');
+      if (k === this.binds.jump || k === ' ' || k === 'arrowup') this.bufferJump();
+      if (k === this.binds.drop || k === 'arrowdown') this.player.dropThroughTimer = 0.22;
+      if (k === this.binds.dash) this.triggerDashOrPhase();
+      if (k === this.binds.rapier) this.triggerRapierSlash();
+      if (k === this.binds.rewind) this.triggerLoopCollapse('TIME');
     });
 
     this.input.onKeyUp((k) => {
-      if ((k === 'w' || k === ' ' || k === 'arrowup') && this.player.vy < -180) {
+      if ((k === this.binds.jump || k === ' ' || k === 'arrowup') && this.player.vy < -180) {
         this.player.vy *= 0.55;
       }
     });
@@ -260,22 +312,6 @@ export class AetherClockGame implements IGameInstance {
       if (btn === 0) this.fireFlintlock();
       if (btn === 2) this.triggerRapierSlash();
     });
-
-    const left = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-left');
-    const right = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-right');
-    const drop = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-drop');
-    const slash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-slash');
-    const shoot = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-shoot');
-    const dash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-dash');
-    const jump = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-jump');
-
-    if (left) this.input.bindHoldButton(left, 'a');
-    if (right) this.input.bindHoldButton(right, 'd');
-    if (drop) this.input.bindTapButton(drop, () => { this.player.dropThroughTimer = 0.24; });
-    if (slash) this.input.bindTapButton(slash, () => this.triggerRapierSlash());
-    if (shoot) this.input.bindTapButton(shoot, () => this.fireFlintlock());
-    if (dash) this.input.bindTapButton(dash, () => this.triggerDashOrPhase());
-    if (jump) this.input.bindTapButton(jump, () => this.bufferJump());
   }
 
   private buildWorld(): void {
@@ -378,6 +414,7 @@ export class AetherClockGame implements IGameInstance {
       alerted: false,
       loseSightTimer: 0,
       dealtHit: false,
+      cachedSeesPlayer: false,
     });
 
     const enemies: CitadelEnemy[] = [
@@ -517,6 +554,7 @@ export class AetherClockGame implements IGameInstance {
       }
       this.initLoopState();
       this.started = true;
+      this.loop.setPaused(false);
     });
     modal.querySelector('#ac-exit-btn')?.addEventListener('click', () => this.gctx.onExitToMenu());
   }
@@ -600,12 +638,14 @@ export class AetherClockGame implements IGameInstance {
   private triggerLoopCollapse(reason: 'TIME' | 'HP'): void {
     if (this.over) return;
     this.over = true;
+    this.loop.setPaused(true);
     this.progression.loopCount++;
     this.showModal(reason === 'TIME' ? 'COLLAPSE_TIME' : 'COLLAPSE_HP');
   }
 
   private triggerVictory(): void {
     this.over = true;
+    this.loop.setPaused(true);
     this.gctx.recordRunResult(true, `${this.progression.loopCount} loop(s)`, this.progression.loopCount, true);
     this.showModal('VICTORY');
   }
@@ -643,7 +683,10 @@ export class AetherClockGame implements IGameInstance {
       }
     }
 
-    const moveDir = (this.input.isDown('d') || this.input.isDown('arrowright') ? 1 : 0) - (this.input.isDown('a') || this.input.isDown('arrowleft') ? 1 : 0);
+    this.simTick++;
+    const moveDir =
+      (this.input.isDown(this.binds.moveRight) || this.input.isDown('arrowright') || this.touchHoldRight ? 1 : 0) -
+      (this.input.isDown(this.binds.moveLeft) || this.input.isDown('arrowleft') || this.touchHoldLeft ? 1 : 0);
     if (moveDir !== 0 && p.dashTimer <= 0) p.facing = moveDir;
 
     if (p.dashTimer <= 0) {
@@ -732,23 +775,35 @@ export class AetherClockGame implements IGameInstance {
       }
     }
 
-    // Enemies — Line-of-Sight Detection, Ledge-Aware Chasing & Animated Attacks
+    // Enemies — Squared-distance sleep culling + Staggered 15Hz Line-of-Sight Detection
     for (let i = this.world.enemies.length - 1; i >= 0; i--) {
       const e = this.world.enemies[i];
+      const dx = p.x - e.x;
+      const dy = p.y - e.y;
+      const distSq = dx * dx + dy * dy;
+      const activeRange = e.detectRange * 1.55;
+
+      // Far off-screen enemies stay asleep (zero raycasts or AI work!)
+      if (!e.alerted && distSq > activeRange * activeRange) {
+        continue;
+      }
+
       e.hitFlash = Math.max(0, e.hitFlash - dt);
       e.stateTimer = Math.max(0, e.stateTimer - dt);
 
-      const dx = p.x - e.x;
-      const dy = p.y - e.y;
-      const dist = Math.hypot(dx, dy);
+      const dist = Math.sqrt(distSq);
       const dirToPlayer = dx >= 0 ? 1 : -1;
 
-      // Line-of-Sight Raycast check (eye-to-center, blocked by solid walls/floors!)
+      // Stagger Line-of-Sight raycasts across frames (15Hz per enemy — never all on one tick!)
       const inFacingCone = dirToPlayer === e.facing || dist < 120 || e.alerted;
-      const seesPlayer =
-        dist <= e.detectRange &&
-        inFacingCone &&
-        hasLineOfSight(e.x, e.y - 8, p.x, p.y - 4, this.solidWalls);
+      if (dist <= e.detectRange && inFacingCone) {
+        if ((this.simTick + i) % 4 === 0) {
+          e.cachedSeesPlayer = hasLineOfSight(e.x, e.y - 8, p.x, p.y - 4, this.solidWalls);
+        }
+      } else {
+        e.cachedSeesPlayer = false;
+      }
+      const seesPlayer = e.cachedSeesPlayer;
 
       if (seesPlayer) {
         if (!e.alerted) {
@@ -979,8 +1034,13 @@ export class AetherClockGame implements IGameInstance {
     ctx.save();
     this.camera.applyTransform(ctx, this.viewW, this.viewH);
 
-    // 1. Gothic Wing Chambers & Arches
+    const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160);
+
+    // 1. Gothic Wing Chambers & Arches (frustum culled)
     for (const rm of this.world.rooms) {
+      if (rm.x + rm.w < bounds.minX || rm.x > bounds.maxX || rm.y + rm.h < bounds.minY || rm.y > bounds.maxY) {
+        continue;
+      }
       ctx.fillStyle = rm.bg;
       ctx.fillRect(rm.x, rm.y, rm.w, rm.h);
       ctx.strokeStyle = rm.border;
@@ -1019,8 +1079,11 @@ export class AetherClockGame implements IGameInstance {
       ctx.fillText(sp.text, sp.x, sp.y);
     }
 
-    // 3. Platforms & Phase Gates
+    // 3. Platforms & Phase Gates (frustum culled)
     for (const pl of this.world.platforms) {
+      if (pl.x + pl.w < bounds.minX || pl.x > bounds.maxX || pl.y + pl.h < bounds.minY || pl.y > bounds.maxY) {
+        continue;
+      }
       if (pl.type === 'stone') {
         ctx.fillStyle = '#1e1b2e';
         ctx.strokeStyle = '#475569';
@@ -1079,8 +1142,12 @@ export class AetherClockGame implements IGameInstance {
       ctx.fillText(s.name, s.x, s.y - 26 + bob);
     }
 
-    // 5. Enemies
+    // 5. Enemies (frustum culled)
     for (const e of this.world.enemies) {
+      const pad = e.detectRange + 40;
+      if (e.x + pad < bounds.minX || e.x - pad > bounds.maxX || e.y + pad < bounds.minY || e.y - pad > bounds.maxY) {
+        continue;
+      }
       drawCitadelEnemy(ctx, e, nowSec);
     }
 
@@ -1125,7 +1192,7 @@ export class AetherClockGame implements IGameInstance {
       ctx.fill();
     }
 
-    this.fx.render(ctx);
+    this.fx.render(ctx, bounds);
     ctx.restore();
 
     this.renderMinimap();
@@ -1167,6 +1234,7 @@ export class AetherClockGame implements IGameInstance {
 
   public start(): void {
     this.loop.start();
+    if (!this.started) this.loop.setPaused(true);
   }
 
   public restart(): void {
@@ -1174,6 +1242,7 @@ export class AetherClockGame implements IGameInstance {
     this.started = true;
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-modal');
     if (modal) modal.style.display = 'none';
+    this.loop.setPaused(false);
   }
 
   public setPaused(paused: boolean): void {
@@ -1184,9 +1253,16 @@ export class AetherClockGame implements IGameInstance {
     return this.loop.isPaused();
   }
 
+  public refreshSettings(): void {
+    this.syncControlsLegend();
+    if (this.touchMounted) applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock');
+    if (this.loop.isPaused()) this.loop.renderOnce();
+  }
+
   public resize(viewW: number, viewH: number): void {
     this.viewW = viewW;
     this.viewH = viewH;
+    if (this.loop.isPaused()) this.loop.renderOnce();
   }
 
   public destroy(): void {

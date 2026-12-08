@@ -98,8 +98,10 @@ export class HubBackgroundRenderer {
   private gears: ClockGear[] = [];
   private pointerX = 0.5;
   private pointerY = 0.5;
+  private active = false;
   private onResizeBound: () => void;
   private onMoveBound: (e: MouseEvent) => void;
+  private onVisBound: () => void;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -113,9 +115,32 @@ export class HubBackgroundRenderer {
       this.pointerX = e.clientX / Math.max(1, window.innerWidth);
       this.pointerY = e.clientY / Math.max(1, window.innerHeight);
     };
+    this.onVisBound = () => {
+      if (document.hidden) this.cancelFrame();
+      else if (this.active) this.scheduleFrame();
+    };
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('mousemove', this.onMoveBound);
+    document.addEventListener('visibilitychange', this.onVisBound);
     this.resize();
+  }
+
+  private scheduleFrame(): void {
+    if (this.rafId !== null || !this.active || document.hidden) return;
+    const render = (now: number) => {
+      this.rafId = null;
+      if (!this.active || document.hidden) return;
+      this.draw(now / 1000);
+      this.scheduleFrame();
+    };
+    this.rafId = requestAnimationFrame(render);
+  }
+
+  private cancelFrame(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
   }
 
   private seedDecor(): void {
@@ -148,25 +173,20 @@ export class HubBackgroundRenderer {
   }
 
   public start(): void {
-    if (this.rafId !== null) return;
-    const render = (now: number) => {
-      this.draw(now / 1000);
-      this.rafId = requestAnimationFrame(render);
-    };
-    this.rafId = requestAnimationFrame(render);
+    this.active = true;
+    this.scheduleFrame();
   }
 
   public stop(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
+    this.active = false;
+    this.cancelFrame();
   }
 
   public destroy(): void {
     this.stop();
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('mousemove', this.onMoveBound);
+    document.removeEventListener('visibilitychange', this.onVisBound);
   }
 
   private draw(t: number): void {

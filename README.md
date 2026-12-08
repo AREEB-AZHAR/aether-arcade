@@ -11,10 +11,11 @@
 **Aether Arcade** powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher where each game runs on its own dedicated HTML page with a full-bleed gameplay loading screen, custom animated parallax backgrounds, sculpted UI buttons, illustrated heroes, a pixel-art enemy tileset, and platform-aware desktop + mobile controls.
 
 ### Shared Engine Architecture (`src/engine/` — `AetherEngine`)
-- **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with spiral-of-death clamping and **Chrono-Forge Bullet-Time** scaling.
-- **`Camera.ts`** — Decoupled world-space camera with **Aim-Lead interpolation**, **720p virtual viewport scaling** (consistent tactical field-of-view across phones and desktop monitors), and **exponential spring-damper screen shake**.
-- **`InputManager.ts` & `Platform.ts`** — Startup desktop vs. mobile platform detection (`Capacitor.isNativePlatform()` + media pointer queries) so desktop Web/Windows strictly display keyboard/mouse controls and hide mobile touch controls, while Android/touch screens automatically show dual virtual thumbsticks & action buttons.
-- **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect & circle-vs-circle obstacle collision, and an epsilon-guarded **Slab-Method Ray-AABB Line-of-Sight raycaster** (`segmentIntersectsRect`, `hasLineOfSight`).
+- **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with **true `requestAnimationFrame` halting** while paused, inside modals, or when the tab is hidden (`visibilitychange`), plus **Chrono-Forge Bullet-Time** scaling and single-frame repainting for live settings changes.
+- **`Camera.ts`** — Decoupled world-space camera with **Aim-Lead interpolation**, **720p virtual viewport scaling**, exponential spring-damper screen shake, and zero-allocation **frustum culling bounds (`getVisibleBounds`)** so off-screen worlds, enemies, projectiles, and particles never waste draw calls.
+- **`InputManager.ts` & `Platform.ts`** — Startup desktop vs. mobile detection (`Capacitor.isNativePlatform()` + media pointer queries) plus landscape lock (`sensorLandscape` on Android + rotate-to-landscape guard on mobile browsers). Touch DOM and listeners are **only mounted on mobile** (or on-demand in the Touch Layout Editor).
+- **`SettingsStore.ts`, `SettingsModal.ts` & `TouchLayoutEditor.ts`** — Persistent per-game **Keyboard Keybinds** (with dynamic in-game key legends), **Drag-and-Drop Touch Controls Customizer** (reposition, resize `75%–145%`, tune opacity, save as percentages), and a one-click **Show/Hide Enemy Detection Range** toggle.
+- **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect & circle-vs-circle obstacle collision, and an epsilon-guarded **Slab-Method Ray-AABB Line-of-Sight raycaster** (staggered across ticks for active enemies only; distant off-screen enemies sleep via fast squared-distance culling).
 - **`EnemyTileset.ts`** — Pixel-art sprite-sheet loader & animator (`public/assets/enemies-tileset.png`, `32×32` tiles, 10 enemy archetypes × 4 animation frames) with nearest-neighbor scaling (`imageSmoothingEnabled = false`), pre-baked offscreen **Hit-Flash** & **Frost-Chill** variants, and `whenReady()` loading synchronization.
 - **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Multi-layer parallax worlds (twilit astrolabe observatory, gothic cathedral clockwork gears, astral sky-islands, dusk forest valley), illustrated heroes (**Vaelen**, **Seraphina**, **Kaelen**), zero-blur translucent glow halos, and `0.4s` attack telegraph rings.
 - **`ParticleSystem.ts`** — Pooled sparks, shockwave rings, and floating damage callouts.
@@ -52,6 +53,11 @@ All 10 monster archetypes across the three games animate from a single `128×320
 | Desktop (1280×800 — 3 Columns) | Mobile (390×844 — 1 Column) |
 | :---: | :---: |
 | ![Menu Grid Desktop](docs/screenshots/menu-grid-desktop.png) | ![Menu Grid Mobile](docs/screenshots/menu-grid-mobile.png) |
+
+### Settings, Keybinds & Landscape Touch Layout Customizer
+| Settings & Keyboard Keybinds | Drag-and-Drop Landscape Touch Editor |
+| :---: | :---: |
+| ![Settings & Keybinds](docs/screenshots/settings-keybinds.png) | ![Landscape Touch Editor](docs/screenshots/touch-editor-landscape.png) |
 
 ### Dedicated Game Loading Screen
 ![Game Loading Screen](docs/screenshots/loading-screen.png)
@@ -112,11 +118,14 @@ aether-arcade/
 │   │   ├── HomeScreen.ts             # Hero landing screen
 │   │   ├── MenuScreen.ts             # Flexible fixed-card game library grid
 │   │   ├── LoadingScreen.ts          # Full-bleed gameplay image loading screen
-│   │   ├── CardArtwork.ts            # Live animated canvas card previews
-│   │   ├── GameShell.ts              # Unified HUD, Pause & Return-to-Menu shell
-│   │   └── styles.css                # Arcane-Clockwork UI & responsive layout
+│   │   ├── SettingsModal.ts          # Detection range toggle & per-game keybind editor
+│   │   ├── TouchLayoutEditor.ts      # Drag-and-drop mobile touch HUD customizer
+│   │   ├── CardArtwork.ts            # Visibility-gated live canvas card previews
+│   │   ├── GameShell.ts              # Unified HUD, Pause, Settings & Rotate guard
+│   │   └── styles.css                # Arcane-Clockwork UI & landscape mobile layout
 │   ├── storage/
-│   │   └── SaveStore.ts              # LocalStorage stats & best runs
+│   │   ├── SaveStore.ts              # LocalStorage stats & best runs
+│   │   └── SettingsStore.ts          # Keybinds, touch button layouts & visual settings
 │   └── main.ts                       # Hub router (Home <-> Menu)
 ├── src-tauri/                        # Windows Desktop native wrapper (Tauri v2)
 ├── android/                          # Android Mobile native project (Capacitor 7)
@@ -188,6 +197,11 @@ The compiled debug APK outputs to `android/app/build/outputs/apk/debug/app-debug
 ---
 
 ## Recent Updates
+- **Landscape Mobile Layout, Customizable Touch HUD, Custom Keybinds, Range Toggle & Zero-Drop Lifecycle:**
+  - Locked Android natively to `sensorLandscape` (`AndroidManifest.xml`), added safe-area insets for notched phones, redesigned mobile landscape HUD spacing, and added a portrait rotate guard for mobile browsers.
+  - Built an interactive **Drag-and-Drop Touch Controls Customizer** (`TouchLayoutEditor.ts`) letting mobile players move, resize (`75%–145%`), adjust opacity, and save/reset every virtual stick and button per game.
+  - Built a **Keyboard Keybind Customizer** (`SettingsModal.ts` + `SettingsStore.ts`) with dynamic live Controls Legends across all 3 games and a one-click **Show/Hide Enemy Detection Range** toggle.
+  - Hardened lifecycle & frame pacing: true `requestAnimationFrame` halting while paused/in-modals/tab-hidden, `IntersectionObserver` pausing for off-screen menu cards, lazy platform-gated touch mounting, camera frustum culling for rendering, squared-distance sleep culling for distant enemies, staggered 15Hz Line-of-Sight raycasts, and `pagehide` teardown.
 - **Multi-Page Game Architecture, Full-Bleed Loading Screens, Audio Removal & Zero-Lag Optimization:**
   - Removed all Web Audio synthesis (`AudioSynth.ts`) and audio buttons across the entire platform.
   - Split each title onto its own dedicated Vite MPA HTML page (`runeslinger.html`, `aether-clock.html`, `chrono-siege.html`) with isolated code-split bundles and direct `./index.html?view=menu` return navigation.

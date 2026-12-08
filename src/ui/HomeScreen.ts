@@ -4,6 +4,7 @@ import { saveStore } from '../storage/SaveStore';
 export interface HomeScreenCallbacks {
   games: GameRegistryEntry[];
   onOpenMenu: () => void;
+  onOpenSettings: () => void;
   onLaunchGame: (entry: GameRegistryEntry) => void;
 }
 
@@ -26,6 +27,7 @@ export function renderHomeScreen(root: HTMLElement, cb: HomeScreenCallbacks): vo
         </div>
         <div class="topbar-actions">
           <button class="btn btn-glass btn-sm" id="home-menu-top-btn">Games</button>
+          <button class="btn btn-glass btn-sm" id="home-settings-btn">⚙ Settings</button>
         </div>
       </header>
 
@@ -74,6 +76,7 @@ export function renderHomeScreen(root: HTMLElement, cb: HomeScreenCallbacks): vo
 
   root.querySelector('#home-enter-library')?.addEventListener('click', () => cb.onOpenMenu());
   root.querySelector('#home-menu-top-btn')?.addEventListener('click', () => cb.onOpenMenu());
+  root.querySelector('#home-settings-btn')?.addEventListener('click', () => cb.onOpenSettings());
   root.querySelector('#home-quick-play')?.addEventListener('click', () => {
     if (featured) cb.onLaunchGame(featured);
   });

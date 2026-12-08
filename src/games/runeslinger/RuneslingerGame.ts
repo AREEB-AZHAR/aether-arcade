@@ -7,6 +7,7 @@ import { distToSegment, resolveCircleObstacles } from '../../engine/Physics';
 import { isMobilePlatform } from '../../engine/Platform';
 import { drawRuneslingerEnemy, drawVaelen } from '../../engine/SpriteRenderer';
 import type { Circle, GameContext, GameMetadata, IGameInstance } from '../../engine/types';
+import { applyTouchLayoutToRoot, formatKeyLabel, settingsStore } from '../../storage/SettingsStore';
 
 type ElementKey = 'FIRE' | 'FROST' | 'ARC' | 'STONE';
 
@@ -140,12 +141,18 @@ export class RuneslingerGame implements IGameInstance {
   private over = false;
   private started = false;
   private runElapsed = 0;
+  private touchMounted = false;
+  private binds = settingsStore.getAllKeybinds('runeslinger');
   private hudEls: {
     hp: HTMLElement | null;
     mana: HTMLElement | null;
     dash: HTMLElement | null;
     slowmo: HTMLElement | null;
-  } = { hp: null, mana: null, dash: null, slowmo: null };
+    legend: HTMLElement | null;
+    coreKey: HTMLElement | null;
+    formKey: HTMLElement | null;
+    catKey: HTMLElement | null;
+  } = { hp: null, mana: null, dash: null, slowmo: null, legend: null, coreKey: null, formKey: null, catKey: null };
   private lastSlowMoVisible = false;
 
   private player = {
@@ -208,40 +215,31 @@ export class RuneslingerGame implements IGameInstance {
         </div>
       </div>
 
-      <div class="hud-panel controls-legend">
-        <div><kbd>W A S D</kbd> Move &nbsp;|&nbsp; <kbd>Mouse</kbd> Aim &amp; Cast</div>
-        <div><kbd>Space</kbd> Aether Dash &nbsp;|&nbsp; <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> Forge Runes</div>
-      </div>
+      <div class="hud-panel controls-legend" id="rs-legend"></div>
 
       <div id="rs-slowmo" style="position:fixed;bottom:98px;left:50%;transform:translateX(-50%);background:rgba(56,189,248,0.22);border:1px solid #38bdf8;color:#bae6fd;font-size:11px;font-weight:800;letter-spacing:0.1em;padding:4px 14px;border-radius:999px;opacity:0;transition:opacity 0.15s;pointer-events:none;">
         CHRONO-FORGE ACTIVE (25% TIME)
       </div>
 
-      <div id="rs-wand-dock" style="position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:10px;pointer-events:auto;">
-        <button class="hud-panel" id="rs-slot-core" style="min-width:118px;cursor:pointer;text-align:left;color:#f8fafc;border:1.5px solid rgba(251,191,36,0.4);">
-          <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:800;color:#94a3b8;text-transform:uppercase;"><span>1. Core</span><span style="color:#fde68a;">1</span></div>
-          <div id="rs-core-name" style="font-size:13px;font-weight:800;margin-top:2px;"></div>
-          <div id="rs-core-desc" style="font-size:10.5px;color:#cbd5e1;"></div>
+      <div id="rs-wand-dock" style="position:fixed;bottom:10px;left:50%;transform:translateX(-50%);display:flex;gap:8px;pointer-events:auto;">
+        <button class="hud-panel" id="rs-slot-core" style="min-width:106px;cursor:pointer;text-align:left;color:#f8fafc;border:1.5px solid rgba(251,191,36,0.4);">
+          <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:800;color:#94a3b8;text-transform:uppercase;"><span>Core</span><span id="rs-key-core" style="color:#fde68a;">1</span></div>
+          <div id="rs-core-name" style="font-size:12.5px;font-weight:800;margin-top:2px;"></div>
+          <div id="rs-core-desc" style="font-size:10px;color:#cbd5e1;"></div>
         </button>
-        <button class="hud-panel" id="rs-slot-form" style="min-width:118px;cursor:pointer;text-align:left;color:#f8fafc;border:1.5px solid rgba(56,189,248,0.35);">
-          <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:800;color:#94a3b8;text-transform:uppercase;"><span>2. Form</span><span style="color:#fde68a;">2</span></div>
-          <div id="rs-form-name" style="font-size:13px;font-weight:800;margin-top:2px;"></div>
-          <div id="rs-form-desc" style="font-size:10.5px;color:#cbd5e1;"></div>
+        <button class="hud-panel" id="rs-slot-form" style="min-width:106px;cursor:pointer;text-align:left;color:#f8fafc;border:1.5px solid rgba(56,189,248,0.35);">
+          <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:800;color:#94a3b8;text-transform:uppercase;"><span>Form</span><span id="rs-key-form" style="color:#fde68a;">2</span></div>
+          <div id="rs-form-name" style="font-size:12.5px;font-weight:800;margin-top:2px;"></div>
+          <div id="rs-form-desc" style="font-size:10px;color:#cbd5e1;"></div>
         </button>
-        <button class="hud-panel" id="rs-slot-cat" style="min-width:118px;cursor:pointer;text-align:left;color:#f8fafc;border:1.5px solid rgba(192,132,252,0.35);">
-          <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:800;color:#94a3b8;text-transform:uppercase;"><span>3. Catalyst</span><span style="color:#fde68a;">3</span></div>
-          <div id="rs-cat-name" style="font-size:13px;font-weight:800;margin-top:2px;"></div>
-          <div id="rs-cat-desc" style="font-size:10.5px;color:#cbd5e1;"></div>
+        <button class="hud-panel" id="rs-slot-cat" style="min-width:106px;cursor:pointer;text-align:left;color:#f8fafc;border:1.5px solid rgba(192,132,252,0.35);">
+          <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:800;color:#94a3b8;text-transform:uppercase;"><span>Catalyst</span><span id="rs-key-cat" style="color:#fde68a;">3</span></div>
+          <div id="rs-cat-name" style="font-size:12.5px;font-weight:800;margin-top:2px;"></div>
+          <div id="rs-cat-desc" style="font-size:10px;color:#cbd5e1;"></div>
         </button>
       </div>
 
       <div id="rs-modal" class="game-modal-overlay" style="display:none;"></div>
-    `;
-
-    this.gctx.touchRoot.innerHTML = `
-      <div id="rs-touch-move" class="touch-stick touch-stick-left"><div class="stick-knob"></div></div>
-      <div id="rs-touch-aim" class="touch-stick touch-stick-right"><div class="stick-knob"></div></div>
-      <button id="rs-touch-dash" class="touch-btn round" style="bottom:226px;right:32px;background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">DASH</button>
     `;
 
     this.gctx.hudRoot.querySelector('#rs-slot-core')?.addEventListener('click', () => this.cycleRune('core'));
@@ -252,24 +250,60 @@ export class RuneslingerGame implements IGameInstance {
       mana: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-mana'),
       dash: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-dash'),
       slowmo: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-slowmo'),
+      legend: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-legend'),
+      coreKey: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-key-core'),
+      formKey: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-key-form'),
+      catKey: this.gctx.hudRoot.querySelector<HTMLElement>('#rs-key-cat'),
     };
+    this.syncControlsLegend();
+    if (isMobilePlatform()) {
+      this.ensureTouchControlsMounted();
+    }
   }
 
-  private setupInputs(): void {
-    this.input.onKeyDown((k) => {
-      if (!this.started || this.over || this.loop.isPaused()) return;
-      if (k === ' ') this.triggerDash();
-      if (k === '1') this.cycleRune('core');
-      if (k === '2') this.cycleRune('form');
-      if (k === '3') this.cycleRune('catalyst');
-    });
-
+  public ensureTouchControlsMounted(): void {
+    if (this.touchMounted) {
+      applyTouchLayoutToRoot(this.gctx.touchRoot, 'runeslinger');
+      return;
+    }
+    this.touchMounted = true;
+    this.gctx.touchRoot.innerHTML = `
+      <div id="rs-touch-move" data-control-id="moveStick" class="touch-stick"><div class="stick-knob"></div></div>
+      <div id="rs-touch-aim" data-control-id="aimStick" class="touch-stick"><div class="stick-knob"></div></div>
+      <button id="rs-touch-dash" data-control-id="dash" class="touch-btn round" style="background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">DASH</button>
+    `;
     const moveStick = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-move');
     const aimStick = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-aim');
     const dashBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-dash');
     if (moveStick) this.input.bindVirtualStick(moveStick, 'move');
     if (aimStick) this.input.bindVirtualStick(aimStick, 'aim');
     if (dashBtn) this.input.bindTapButton(dashBtn, () => this.triggerDash());
+    applyTouchLayoutToRoot(this.gctx.touchRoot, 'runeslinger');
+  }
+
+  private syncControlsLegend(): void {
+    this.binds = settingsStore.getAllKeybinds('runeslinger');
+    const b = this.binds;
+    if (this.hudEls.coreKey) this.hudEls.coreKey.textContent = formatKeyLabel(b.coreSwap);
+    if (this.hudEls.formKey) this.hudEls.formKey.textContent = formatKeyLabel(b.formSwap);
+    if (this.hudEls.catKey) this.hudEls.catKey.textContent = formatKeyLabel(b.catalystSwap);
+    if (this.hudEls.legend) {
+      const mv = `${formatKeyLabel(b.moveUp)} ${formatKeyLabel(b.moveLeft)} ${formatKeyLabel(b.moveDown)} ${formatKeyLabel(b.moveRight)}`;
+      this.hudEls.legend.innerHTML = `
+        <div><kbd>${mv}</kbd> Move &nbsp;|&nbsp; <kbd>Mouse</kbd> Aim &amp; Cast</div>
+        <div><kbd>${formatKeyLabel(b.dash)}</kbd> Dash &nbsp;|&nbsp; <kbd>${formatKeyLabel(b.coreSwap)}</kbd> <kbd>${formatKeyLabel(b.formSwap)}</kbd> <kbd>${formatKeyLabel(b.catalystSwap)}</kbd> Forge Runes</div>
+      `;
+    }
+  }
+
+  private setupInputs(): void {
+    this.input.onKeyDown((k) => {
+      if (!this.started || this.over || this.loop.isPaused()) return;
+      if (k === this.binds.dash) this.triggerDash();
+      if (k === this.binds.coreSwap) this.cycleRune('core');
+      if (k === this.binds.formSwap) this.cycleRune('form');
+      if (k === this.binds.catalystSwap) this.cycleRune('catalyst');
+    });
   }
 
   private showIntroModal(result?: { won: boolean }): void {
@@ -632,7 +666,7 @@ export class RuneslingerGame implements IGameInstance {
 
   private triggerDash(): void {
     if (!this.started || this.over || this.player.dashCd > 0) return;
-    const mv = this.input.getMoveVector();
+    const mv = this.input.getMoveVector(this.binds.moveUp, this.binds.moveDown, this.binds.moveLeft, this.binds.moveRight);
     const len = Math.hypot(mv.x, mv.y);
     const dx = len > 0.05 ? mv.x / len : this.player.aimX;
     const dy = len > 0.05 ? mv.y / len : this.player.aimY;
@@ -711,7 +745,7 @@ export class RuneslingerGame implements IGameInstance {
     p.invuln = Math.max(0, p.invuln - rawDt);
     p.mana = Math.min(p.maxMana, p.mana + 26 * rawDt);
 
-    const mv = this.input.getMoveVector();
+    const mv = this.input.getMoveVector(this.binds.moveUp, this.binds.moveDown, this.binds.moveLeft, this.binds.moveRight);
     if (p.dashTime <= 0) {
       p.vx += (mv.x * 280 - p.vx) * Math.min(1, rawDt * 14);
       p.vy += (mv.y * 280 - p.vy) * Math.min(1, rawDt * 14);
@@ -747,16 +781,22 @@ export class RuneslingerGame implements IGameInstance {
       this.castPlayerSpell();
     }
 
-    // Enemies
+    // Enemies (Squared-distance sleep culling so far-off islands run 0 AI/physics!)
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
+      const dx = p.x - e.x;
+      const dy = p.y - e.y;
+      const distSq = dx * dx + dy * dy;
+      const sleepRadius = e.detectRange * 1.45;
+      if (!e.alerted && distSq > sleepRadius * sleepRadius) {
+        continue;
+      }
+
       e.hitFlash = Math.max(0, e.hitFlash - rawDt);
       e.chillTimer = Math.max(0, e.chillTimer - dt);
       const speedMult = e.chillTimer > 0 ? 0.55 : 1;
 
-      const dx = p.x - e.x;
-      const dy = p.y - e.y;
-      const dist = Math.hypot(dx, dy);
+      const dist = Math.sqrt(distSq);
 
       const inRange = dist <= e.detectRange;
       if (inRange && !e.alerted) {
@@ -1022,6 +1062,7 @@ export class RuneslingerGame implements IGameInstance {
 
   private endRun(won: boolean): void {
     this.over = true;
+    this.loop.setPaused(true);
     this.gctx.recordRunResult(won, won ? `${this.runElapsed.toFixed(1)}s` : undefined, this.runElapsed, true);
     this.showIntroModal({ won });
   }
@@ -1039,8 +1080,18 @@ export class RuneslingerGame implements IGameInstance {
     ctx.save();
     this.camera.applyTransform(ctx, this.viewW, this.viewH);
 
-    // 1. Radiant Light-Bridges
+    const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160);
+
+    // 1. Radiant Light-Bridges (frustum culled)
     for (const b of this.world.bridges) {
+      if (
+        Math.max(b.x1, b.x2) < bounds.minX ||
+        Math.min(b.x1, b.x2) > bounds.maxX ||
+        Math.max(b.y1, b.y2) < bounds.minY ||
+        Math.min(b.y1, b.y2) > bounds.maxY
+      ) {
+        continue;
+      }
       ctx.save();
       ctx.lineCap = 'round';
       if (b.active) {
@@ -1071,8 +1122,16 @@ export class RuneslingerGame implements IGameInstance {
       ctx.restore();
     }
 
-    // 2. Floating Islands with Extruded Low-Poly Cliff Base
+    // 2. Floating Islands with Extruded Low-Poly Cliff Base (frustum culled)
     for (const isl of this.world.islands) {
+      if (
+        isl.x + isl.rx < bounds.minX ||
+        isl.x - isl.rx > bounds.maxX ||
+        isl.y + isl.ry < bounds.minY ||
+        isl.y - isl.ry > bounds.maxY
+      ) {
+        continue;
+      }
       ctx.fillStyle = '#0a1120';
       ctx.beginPath();
       isl.poly.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y + 28) : ctx.lineTo(pt.x, pt.y + 28)));
@@ -1116,8 +1175,17 @@ export class RuneslingerGame implements IGameInstance {
       }
     }
 
-    // 3. Enemies
+    // 3. Enemies (frustum culled — zero off-screen sprite draw calls!)
     for (const e of this.enemies) {
+      const pad = e.detectRange + 40;
+      if (
+        e.x + pad < bounds.minX ||
+        e.x - pad > bounds.maxX ||
+        e.y + pad < bounds.minY ||
+        e.y - pad > bounds.maxY
+      ) {
+        continue;
+      }
       drawRuneslingerEnemy(ctx, e, ELEMENTS[e.element].color, nowSec);
     }
 
@@ -1144,19 +1212,19 @@ export class RuneslingerGame implements IGameInstance {
       ctx.fill();
     }
 
-    // 6. Pooled Particles, Shockwaves & Damage Numbers
-    this.fx.render(ctx);
+    // 6. Pooled Particles, Shockwaves & Damage Numbers (frustum culled)
+    this.fx.render(ctx, bounds);
     ctx.restore();
 
-    // 7. Bottom-Left Mini-Radar
+    // 7. Mini-Radar (Bottom-left on desktop; top-left tucked below vitals on landscape mobile!)
     this.drawMiniRadar(ctx);
   }
 
   private drawMiniRadar(ctx: CanvasRenderingContext2D): void {
     const isMobile = isMobilePlatform();
-    const rx = 58;
-    const ry = this.viewH - (isMobile ? 255 : 64);
-    const rr = 42;
+    const rr = isMobile ? 30 : 42;
+    const rx = isMobile ? 46 : 58;
+    const ry = isMobile ? 124 : this.viewH - 64;
     ctx.save();
     ctx.fillStyle = 'rgba(10, 16, 30, 0.84)';
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
@@ -1190,6 +1258,7 @@ export class RuneslingerGame implements IGameInstance {
 
   public start(): void {
     this.loop.start();
+    if (!this.started) this.loop.setPaused(true);
   }
 
   public restart(): void {
@@ -1197,6 +1266,7 @@ export class RuneslingerGame implements IGameInstance {
     this.started = true;
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#rs-modal');
     if (modal) modal.style.display = 'none';
+    this.loop.setPaused(false);
   }
 
   public setPaused(paused: boolean): void {
@@ -1207,9 +1277,16 @@ export class RuneslingerGame implements IGameInstance {
     return this.loop.isPaused();
   }
 
+  public refreshSettings(): void {
+    this.syncControlsLegend();
+    if (this.touchMounted) applyTouchLayoutToRoot(this.gctx.touchRoot, 'runeslinger');
+    if (this.loop.isPaused()) this.loop.renderOnce();
+  }
+
   public resize(viewW: number, viewH: number): void {
     this.viewW = viewW;
     this.viewH = viewH;
+    if (this.loop.isPaused()) this.loop.renderOnce();
   }
 
   public destroy(): void {

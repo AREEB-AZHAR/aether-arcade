@@ -1,3 +1,4 @@
+import { settingsStore } from '../storage/SettingsStore';
 import { enemyTileset, type EnemySpriteKey } from './EnemyTileset';
 
 /**
@@ -449,8 +450,10 @@ export function drawRuneslingerEnemy(
   elColor: string,
   nowSec: number
 ): void {
-  // Visible enemy detection/attack radius
-  drawDetectionRange(ctx, e.x, e.y, e.detectRange, e.alerted, elColor);
+  // Optional visible enemy detection/attack radius (user-toggleable in Settings)
+  if (settingsStore.getShowEnemyRange()) {
+    drawDetectionRange(ctx, e.x, e.y, e.detectRange, e.alerted, elColor);
+  }
   drawDropShadow(ctx, e.x, e.y + e.radius * 0.88, e.radius * 0.95, e.radius * 0.45);
 
   // Attack Telegraph Ring (0.4s before firing while alerted!)
@@ -554,23 +557,25 @@ export function drawCitadelEnemy(
   const dir = e.facing >= 0 ? 1 : -1;
   const flipX = dir < 0;
 
-  // 1. Subtle Detection Range Ring + Directional Line-of-Sight Vision Cone
-  drawDetectionRange(ctx, e.x, e.y, e.detectRange, e.alerted, isHeavy ? '#f59e0b' : '#fb7185');
+  // 1. Optional Detection Range Ring + Directional Line-of-Sight Vision Cone
+  if (settingsStore.getShowEnemyRange()) {
+    drawDetectionRange(ctx, e.x, e.y, e.detectRange, e.alerted, isHeavy ? '#f59e0b' : '#fb7185');
 
-  ctx.save();
-  ctx.translate(e.x, e.y - 6);
-  const coneAngle = dir > 0 ? 0 : Math.PI;
-  const coneSpread = 0.36;
-  const coneGrad = ctx.createRadialGradient(0, 0, 8, 0, 0, e.detectRange * 0.85);
-  coneGrad.addColorStop(0, e.alerted ? 'rgba(244, 63, 94, 0.22)' : 'rgba(251, 191, 36, 0.13)');
-  coneGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = coneGrad;
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.arc(0, 0, e.detectRange * 0.85, coneAngle - coneSpread, coneAngle + coneSpread);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
+    ctx.save();
+    ctx.translate(e.x, e.y - 6);
+    const coneAngle = dir > 0 ? 0 : Math.PI;
+    const coneSpread = 0.36;
+    const coneGrad = ctx.createRadialGradient(0, 0, 8, 0, 0, e.detectRange * 0.85);
+    coneGrad.addColorStop(0, e.alerted ? 'rgba(244, 63, 94, 0.22)' : 'rgba(251, 191, 36, 0.13)');
+    coneGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, e.detectRange * 0.85, coneAngle - coneSpread, coneAngle + coneSpread);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
 
   // 2. Windup Telegraph Ring & Recoil Stance
   let offsetX = 0;
@@ -692,7 +697,9 @@ export function drawSiegeEnemy(
   },
   nowSec = performance.now() / 1000
 ): void {
-  drawDetectionRange(ctx, e.x, e.y, e.detectRange, e.alerted, e.type === 'golem' ? '#f59e0b' : '#94a3b8');
+  if (settingsStore.getShowEnemyRange()) {
+    drawDetectionRange(ctx, e.x, e.y, e.detectRange, e.alerted, e.type === 'golem' ? '#f59e0b' : '#94a3b8');
+  }
   drawDropShadow(ctx, e.x, e.y + e.r * 0.85, e.r * 0.98, e.r * 0.48);
 
   if (e.alerted && e.type === 'golem' && e.attackCd > 0 && e.attackCd < 0.45) {

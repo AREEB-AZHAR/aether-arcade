@@ -5,6 +5,7 @@ import { mountCardArtwork } from './CardArtwork';
 export interface MenuScreenCallbacks {
   games: GameRegistryEntry[];
   onBackHome: () => void;
+  onOpenSettings: () => void;
   onLaunchGame: (entry: GameRegistryEntry) => void;
 }
 
@@ -38,6 +39,7 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
           </div>
 
           <div class="topbar-actions">
+            <button class="btn btn-glass btn-sm" id="menu-settings-btn">⚙ Settings</button>
             <button class="btn btn-glass btn-sm" id="menu-back-home">← Home</button>
           </div>
         </header>
@@ -107,6 +109,7 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
 
     root.querySelector('#menu-brand-home')?.addEventListener('click', () => cb.onBackHome());
     root.querySelector('#menu-back-home')?.addEventListener('click', () => cb.onBackHome());
+    root.querySelector('#menu-settings-btn')?.addEventListener('click', () => cb.onOpenSettings());
 
     root.querySelectorAll<HTMLButtonElement>('.filter-chip').forEach((btn) => {
       btn.addEventListener('click', () => {
