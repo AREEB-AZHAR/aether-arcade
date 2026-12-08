@@ -6,22 +6,42 @@
 
 ---
 
-## Overview & Highlights
+## Overview & How It Runs
 
-**Aether Arcade** brings together three original action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a presentable, studio-grade launcher with custom animated backgrounds, sculpted UI buttons, illustrated procedural characters, synthesized Web Audio SFX, and responsive controls for desktop & touch screens.
+**Aether Arcade** powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a single cross-platform launcher with custom animated parallax backgrounds, sculpted UI buttons, illustrated heroes, a pixel-art enemy tileset, synthesized Web Audio SFX, and unified desktop + mobile controls.
 
-### Key Architectural Features
-- **Reusable Core Engine (`src/engine/` — `AetherEngine`):**
-  - `GameLoop.ts` — Fixed `60Hz` physics simulation loop with spiral-of-death clamping, **Hit-Stop freeze frames** (`28–40ms`), and **Chrono-Forge Bullet-Time** scaling.
-  - `Camera.ts` — Decoupled world-space camera with **Aim-Lead interpolation**, **720p virtual viewport scaling** (consistent tactical field-of-view across mobile phones and 4K monitors), and **exponential spring-damper screen shake**.
-  - `InputManager.ts` — Unified Keyboard, Mouse, Gamepad API, and auto-activating **Dual Virtual Thumbsticks + Arc Action Buttons** for Android/touch devices.
-  - `Physics.ts` — Reusable AABB platformer solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect wall sliding, obstacle deflection, and line-segment raycast intersections.
-  - `BackgroundRenderer.ts` & `SpriteRenderer.ts` — Custom procedural parallax worlds (twilit astrolabe observatory, gothic cathedral clockwork gears, astral sky-islands, dusk forest valley) and animated characters with capes, weapons, shields, drop shadows, and telegraphed attack warning rings.
-  - `ParticleSystem.ts` & `AudioSynth.ts` — Pooled bursts, shockwave rings, floating damage numbers, and zero-dependency Web Audio sound synthesis.
-- **Flexible Fixed-Container Game Grid (`src/ui/MenuScreen.ts`):**
-  - Every game card maintains a **fixed container dimension (`312px × 438px`)** clamped safely on narrow phones, while the **column count adapts automatically** via `grid-template-columns: repeat(auto-fill, min(312px, calc(100vw - 32px)))` — scaling cleanly from **1 column (mobile)** → **2 columns (tablet)** → **3 columns (desktop)** → **4+ columns (ultrawide)**.
-- **Drop-In Game Registry (`src/games/registry.ts`):**
-  - Implement `IGameInstance` and add an entry to `GAME_REGISTRY` to publish a new game automatically across Web, Windows, and Android.
+### Shared Engine Architecture (`src/engine/` — `AetherEngine`)
+- **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with spiral-of-death clamping, **Hit-Stop freeze frames** (`28–40ms`), and **Chrono-Forge Bullet-Time** scaling.
+- **`Camera.ts`** — Decoupled world-space camera with **Aim-Lead interpolation**, **720p virtual viewport scaling** (consistent tactical field-of-view across phones and desktop monitors), and **exponential spring-damper screen shake**.
+- **`InputManager.ts`** — Unified Keyboard, Mouse, Gamepad API, and auto-activating **Dual Virtual Thumbsticks + Arc Action Buttons** for touch devices.
+- **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect wall sliding, obstacle collision, and line-segment intersections.
+- **`EnemyTileset.ts`** — Pixel-art sprite-sheet loader & animator (`public/assets/enemies-tileset.png`, `32×32` tiles, 10 enemy archetypes × 4 animation frames) with nearest-neighbor scaling (`imageSmoothingEnabled = false`) and pre-baked offscreen **Hit-Flash** & **Frost-Chill** variants.
+- **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Multi-layer parallax worlds (twilit astrolabe observatory, gothic cathedral clockwork gears, astral sky-islands, dusk forest valley), illustrated heroes (**Vaelen**, **Seraphina**, **Kaelen**), and `0.4s` attack telegraph rings.
+- **`ParticleSystem.ts` & `AudioSynth.ts`** — Pooled sparks, shockwave rings, floating damage callouts, and procedural Web Audio sound synthesis.
+- **Flexible Fixed-Container Game Grid (`src/ui/MenuScreen.ts`)** — Every game card keeps a fixed container size (`312px × 438px`, clamped safely on narrow phones) while the column count scales automatically from 1 column on phones to 3+ columns on desktop/ultrawide screens.
+
+---
+
+## Enemy Pixel-Art Tileset (`public/assets/enemies-tileset.png`)
+
+All 10 monster archetypes across the three games animate from a single `128×320` transparent RGBA sprite sheet (`32×32` per tile, 4 animation frames per row):
+
+| Row | Key | Monster | Game |
+| :---: | :--- | :--- | :--- |
+| 0 | `swarmer` | Rift Swarmer | Runeslinger |
+| 1 | `cinder_knight` | Cinder Knight | Runeslinger |
+| 2 | `aegis_construct` | Aegis Construct | Runeslinger |
+| 3 | `shrine_warden` | Shrine Warden | Runeslinger |
+| 4 | `arch_runesmith` | Arch-Runesmith (Boss) | Runeslinger |
+| 5 | `sentinel` | Clockwork Sentinel | Aether-Clock Citadel |
+| 6 | `automaton` | Foundry Automaton | Aether-Clock Citadel |
+| 7 | `raider` | Valley Raider | Chrono-Siege |
+| 8 | `bulwark` | Iron Bulwark Knight | Chrono-Siege |
+| 9 | `siege_golem` | Siege Golem (Boss) | Chrono-Siege |
+
+<p align="center">
+  <img src="docs/screenshots/enemies-tileset-sheet.png" alt="Aether Arcade Enemy Tileset Sheet" width="384" />
+</p>
 
 ---
 
@@ -46,7 +66,15 @@
 aether-arcade/
 ├── docs/
 │   ├── GAME_DESIGN_BIBLE.md          # Complete design & 3D upgrade blueprint
-│   └── screenshots/                  # Verified live screenshots
+│   └── screenshots/                  # Verified UI, tileset & gameplay screenshots
+├── public/
+│   ├── assets/
+│   │   ├── enemies-tileset.png       # 128x320 pixel-art enemy sprite sheet (10x4 @ 32x32)
+│   │   └── enemies-tileset.json      # Sprite atlas metadata
+│   ├── icon.svg                      # App icon
+│   └── manifest.webmanifest          # Web app manifest
+├── scripts/
+│   └── build-enemy-tileset.mjs       # Reproducible pixel-art tileset generator
 ├── src/
 │   ├── engine/                       # Shared reusable AetherEngine
 │   │   ├── types.ts                  # IGameInstance, GameMetadata & primitives
@@ -56,8 +84,9 @@ aether-arcade/
 │   │   ├── Physics.ts                # Platformer & top-down collision utilities
 │   │   ├── ParticleSystem.ts         # Sparks, shockwave rings & damage callouts
 │   │   ├── AudioSynth.ts             # Procedural Web Audio synthesizer
+│   │   ├── EnemyTileset.ts           # Pixel-art enemy tileset loader & animator
 │   │   ├── BackgroundRenderer.ts     # Animated Hub + 3 world parallax backdrops
-│   │   └── SpriteRenderer.ts         # Illustrated heroes, mobs & attack telegraphs
+│   │   └── SpriteRenderer.ts         # Illustrated heroes, tileset enemies & telegraphs
 │   ├── games/
 │   │   ├── registry.ts               # Pluggable game catalog
 │   │   ├── runeslinger/              # Runeslinger: Shattered Isles
@@ -72,9 +101,8 @@ aether-arcade/
 │   ├── storage/
 │   │   └── SaveStore.ts              # LocalStorage stats, best runs & mute state
 │   └── main.ts                       # SPA screen router
-├── src-tauri/                        # Windows Desktop native target (Tauri v2)
-├── android/                          # Android Mobile native target (Capacitor 7)
-├── .github/workflows/ci.yml          # Automated build + GitHub Pages deployment
+├── src-tauri/                        # Windows Desktop native wrapper (Tauri v2)
+├── android/                          # Android Mobile native project (Capacitor 7)
 ├── capacitor.config.ts               # Android Capacitor configuration
 ├── vite.config.ts                    # Vite bundler configuration
 └── package.json
@@ -82,47 +110,48 @@ aether-arcade/
 
 ---
 
-## Getting Started (Local Setup & Multi-Platform Builds)
+## Running Locally (Web, Windows & Android)
 
 ### Prerequisites
-- **All Platforms (Web):** [Node.js 20+](https://nodejs.org/) & `npm`
-- **Windows Desktop (`.exe` / `.msi`):** [Rust & Cargo](https://rustup.rs/) + Visual Studio C++ Build Tools (WebView2 is built into Windows 10/11)
+- **Web:** [Node.js 20+](https://nodejs.org/) & `npm`
+- **Windows Desktop (`.exe` / `.msi`):** [Rust & Cargo](https://rustup.rs/) + Visual Studio C++ Build Tools (WebView2 is included on Windows 10/11)
 - **Android Mobile (`.apk` / `.aab`):** [Android Studio](https://developer.android.com/studio) with Android SDK 34+ & JDK 17+
 
-### 1. Clone & Install
+### 1. Install Dependencies
 ```bash
-git clone https://github.com/AREEB-AZHAR/aether-arcade.git
-cd aether-arcade
 npm install
 ```
 
-### 2. Run on Web (Dev Server & Production Build)
+### 2. Run on Web
 ```bash
-# Start hot-reloading development server at http://localhost:5173
+# Start live development server at http://localhost:5173
 npm run dev
 
-# Type-check and build optimized production bundle into dist/
+# Type-check and build production bundle into dist/
 npm run build
 
 # Preview production build locally
 npm run preview
+
+# Regenerate the pixel-art enemy tileset (if editing scripts/build-enemy-tileset.mjs)
+npm run build:tileset
 ```
 
-### 3. Run / Package for Windows Desktop (Tauri v2)
+### 3. Run / Build on Windows Desktop (Tauri v2)
 ```bash
-# Run native Windows desktop window with hot reload
+# Launch native Windows app window with hot reload
 npm run windows:dev
 
-# Compile standalone Windows .exe / .msi installer
+# Package standalone Windows .exe / .msi installer
 npm run windows:build
 ```
 
-### 4. Run / Package for Android Mobile (Capacitor)
+### 4. Run / Build on Android Mobile (Capacitor)
 ```bash
-# Build latest web bundle and sync assets into android/
+# Build web bundle and sync latest assets & tileset into android/
 npm run android:sync
 
-# Open the native Android project in Android Studio to run or build APK/AAB
+# Open the Android project in Android Studio to run on emulator/device or build APK/AAB
 npm run android:open
 ```
 
@@ -130,15 +159,12 @@ npm run android:open
 
 ## Adding a New Game to the Platform
 
-1. Create a new folder `src/games/<your-game>/` implementing `IGameInstance` and exporting a `GameMetadata` object.
-2. Reuse `GameLoop`, `Camera`, `InputManager`, `ParticleSystem`, `Physics`, `AudioSynth`, and custom renderers from `src/engine/`.
-3. Register your game in `src/games/registry.ts` — it immediately appears in the Home screen and flexible Menu Grid across Web, Windows, and Android.
+1. Create a folder `src/games/<your-game>/` implementing `IGameInstance` and exporting a `GameMetadata` descriptor.
+2. Reuse `GameLoop`, `Camera`, `InputManager`, `Physics`, `ParticleSystem`, `AudioSynth`, and `EnemyTileset` from `src/engine/`.
+3. Register your entry in `src/games/registry.ts` — it immediately appears in the Home screen and flexible Menu Grid across Web, Windows, and Android.
 
 ---
 
 ## Recent Updates
-- **v1.0.0 — Unified Cross-Platform Launch:**
-  - Built reusable `AetherEngine` core (60Hz fixed physics, hit-stop, bullet-time, aim-lead 720p virtual camera, pooled particles, Web Audio synth, procedural backgrounds & animated characters).
-  - Created sculpted Home Screen, flexible fixed-card (`312px × 438px`) Menu Screen with live canvas card previews, and unified Pause/Controls Game Shell.
-  - Migrated & polished **Runeslinger: Shattered Isles**, **Aether-Clock Citadel**, and **Chrono-Siege: The Last Bastion**.
-  - Configured native packaging for **Web (Vite + PWA + GitHub Pages CI)**, **Windows (Tauri v2)**, and **Android (Capacitor 7)**.
+- **Enemy Pixel-Art Tileset (`EnemyTileset.ts`):** Replaced all geometric monster shapes with a unified `32×32` animated pixel-art sprite sheet (`public/assets/enemies-tileset.png`) covering all 10 enemy archetypes across the three games and Menu card previews, complete with pre-baked white hit-flash and frost-chill variants.
+- **Unified Cross-Platform Platform (`v1.0.0`):** Shared `AetherEngine`, sculpted Home Screen, flexible fixed-card Menu Grid (`312px × 438px`), unified Pause/Controls Game Shell, and native Web / Windows / Android targets.

@@ -1,0 +1,89 @@
+{
+  "image": "./assets/enemies-tileset.png",
+  "tileSize": 32,
+  "framesPerRow": 4,
+  "sheetWidth": 128,
+  "sheetHeight": 320,
+  "enemies": {
+    "swarmer": {
+      "name": "Rift Swarmer",
+      "game": "runeslinger",
+      "row": 0,
+      "y": 0,
+      "tileSize": 32,
+      "frames": 4
+    },
+    "cinder_knight": {
+      "name": "Cinder Knight",
+      "game": "runeslinger",
+      "row": 1,
+      "y": 32,
+      "tileSize": 32,
+      "frames": 4
+    },
+    "aegis_construct": {
+      "name": "Aegis Construct",
+      "game": "runeslinger",
+      "row": 2,
+      "y": 64,
+      "tileSize": 32,
+      "frames": 4
+    },
+    "shrine_warden": {
+      "name": "Shrine Warden",
+      "game": "runeslinger",
+      "row": 3,
+      "y": 96,
+      "tileSize": 32,
+      "frames": 4
+    },
+    "arch_runesmith": {
+      "name": "Arch-Runesmith",
+      "game": "runeslinger",
+      "row": 4,
+      "y": 128,
+      "tileSize": 32,
+      "frames": 4
+    },
+    "sentinel": {
+      "name": "Clockwork Sentinel",
+      "game": "aether-clock",
+      "row": 5,
+      "y": 160,
+      "tileSize": 32,
+      "frames": 4
+    },
+    "automaton": {
+      "name": "Foundry Automaton",
+      "game": "aether-clock",
+      "row": 6,
+      "y": 192,
+      "tileSize": 32,
+      "frames": 4
+    },
+    "raider": {
+      "name": "Valley Raider",
+      "game": "chrono-siege",
+      "row": 7,
+      "y": 224,
+      "tileSize": 32,
+      "frames": 4
+    },
+    "bulwark": {
+      "name": "Iron Bulwark Knight",
+      "game": "chrono-siege",
+      "row": 8,
+      "y": 256,
+      "tileSize": 32,
+      "frames": 4
+    },
+    "siege_golem": {
+      "name": "Siege Golem",
+      "game": "chrono-siege",
+      "row": 9,
+      "y": 288,
+      "tileSize": 32,
+      "frames": 4
+    }
+  }
+}

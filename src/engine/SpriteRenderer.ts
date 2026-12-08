@@ -1,10 +1,9 @@
+import { enemyTileset, type EnemySpriteKey } from './EnemyTileset';
+
 /**
  * Custom Procedural Character, Mob & Weapon Renderer.
- * Implements the silhouette & lighting language from the Master Game Design Bible:
- * - Vaelen (Runeslinger): Cobalt-gold astral cloak, hood, orbiting grimoire, crystal Aether Wand
- * - Seraphina (Chrono-Dragoon): Clockwork armor, flowing crimson cape, brass flintlock & silver rapier
- * - Kaelen (Valley Ranger): Hooded emerald cloak, leather pauldrons, mechanical Tether-Crossbow
- * - Illustrated Enemies & Diegetic Attack Telegraphs
+ * Heroes use layered vector illustrations; all 10 enemy archetypes render
+ * from the unified pixel-art EnemyTileset sprite sheet (public/assets/enemies-tileset.png).
  */
 
 export function drawDropShadow(
@@ -398,6 +397,7 @@ export function drawKaelen(
 
 /**
  * GAME 1 ENEMIES: Rift Swarmer, Cinder Knight, Aegis Construct, Shrine Warden, Arch-Runesmith
+ * Rendered using the unified pixel-art EnemyTileset sprite sheet.
  */
 export function drawRuneslingerEnemy(
   ctx: CanvasRenderingContext2D,
@@ -417,109 +417,82 @@ export function drawRuneslingerEnemy(
   elColor: string,
   nowSec: number
 ): void {
-  drawDropShadow(ctx, e.x, e.y + e.radius * 0.72, e.radius * 0.95, e.radius * 0.5);
+  drawDropShadow(ctx, e.x, e.y + e.radius * 0.88, e.radius * 0.95, e.radius * 0.45);
 
   // Attack Telegraph Ring (0.4s before firing!)
   if (e.attackCd > 0 && e.attackCd < 0.42) {
-    drawTelegraphRing(ctx, e.x, e.y, e.radius + 18, 1 - e.attackCd / 0.42, elColor);
+    drawTelegraphRing(ctx, e.x, e.y, e.radius + 20, 1 - e.attackCd / 0.42, elColor);
   }
 
+  // Subtle Ground Elemental Ring (communicates elemental affinity clearly!)
   ctx.save();
   ctx.translate(e.x, e.y);
-
-  // Elemental Aura
   ctx.strokeStyle = e.chillTimer > 0 ? '#7dd3fc' : elColor;
-  ctx.lineWidth = e.type === 'BOSS' || e.type === 'WARDEN' ? 3.5 : 2;
+  ctx.globalAlpha = 0.65;
+  ctx.lineWidth = e.type === 'BOSS' || e.type === 'WARDEN' ? 3 : 2;
   ctx.beginPath();
-  ctx.arc(0, 0, e.radius + 5, 0, Math.PI * 2);
+  ctx.ellipse(0, e.radius * 0.72, e.radius * 0.95, e.radius * 0.42, 0, 0, Math.PI * 2);
   ctx.stroke();
+  ctx.globalAlpha = 1;
 
-  const fill = e.hitFlash > 0 ? '#ffffff' : elColor;
-
-  if (e.type === 'SWARMER') {
-    // Crystalline Mite Diamond
-    ctx.rotate(e.facing);
-    ctx.fillStyle = fill;
+  // Aegis Frontal Energy Shield Arc
+  if (e.type === 'AEGIS') {
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.shadowColor = '#38bdf8';
+    ctx.shadowBlur = 10;
+    ctx.lineWidth = 5;
     ctx.beginPath();
-    ctx.moveTo(e.radius + 3, 0);
-    ctx.lineTo(-4, -e.radius * 0.85);
-    ctx.lineTo(-e.radius, 0);
-    ctx.lineTo(-4, e.radius * 0.85);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = '#f8fafc';
-    ctx.lineWidth = 1.5;
+    ctx.arc(0, 0, e.radius + 11, e.facing - 1.05, e.facing + 1.05);
     ctx.stroke();
-  } else if (e.type === 'WARDEN' || e.type === 'BOSS') {
-    // Rotating Octagonal Arcane Core + Floating Runic Petals
-    const spin = nowSec * (e.type === 'BOSS' ? 1.4 : 0.8);
-    ctx.save();
-    ctx.rotate(spin);
-    const sides = e.type === 'BOSS' ? 8 : 6;
-    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#1e1b2e';
-    ctx.strokeStyle = elColor;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    for (let i = 0; i < sides; i++) {
-      const a = (i * Math.PI * 2) / sides;
-      const rx = Math.cos(a) * e.radius;
-      const ry = Math.sin(a) * e.radius;
-      if (i === 0) ctx.moveTo(rx, ry);
-      else ctx.lineTo(rx, ry);
-    }
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-
-    // Glowing Inner Core
-    ctx.fillStyle = fill;
-    ctx.shadowColor = elColor;
-    ctx.shadowBlur = 14;
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius * 0.45, 0, Math.PI * 2);
-    ctx.fill();
     ctx.shadowBlur = 0;
-  } else {
-    // Armored Knight / Aegis Construct
-    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#1e293b';
-    ctx.strokeStyle = elColor;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+  }
+  ctx.restore();
 
-    // Inner crest
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.arc(Math.cos(e.facing) * 4, Math.sin(e.facing) * 4, e.radius * 0.45, 0, Math.PI * 2);
-    ctx.fill();
+  const spriteKey: EnemySpriteKey =
+    e.type === 'SWARMER'
+      ? 'swarmer'
+      : e.type === 'KNIGHT'
+      ? 'cinder_knight'
+      : e.type === 'AEGIS'
+      ? 'aegis_construct'
+      : e.type === 'WARDEN'
+      ? 'shrine_warden'
+      : 'arch_runesmith';
 
-    // Aegis Frontal Energy Shield Arc
-    if (e.type === 'AEGIS') {
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.shadowColor = '#38bdf8';
-      ctx.shadowBlur = 10;
-      ctx.lineWidth = 5.5;
-      ctx.beginPath();
-      ctx.arc(0, 0, e.radius + 9, e.facing - 1.05, e.facing + 1.05);
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-    }
+  const spriteSize = e.type === 'BOSS' ? 86 : e.type === 'WARDEN' ? 68 : e.type === 'SWARMER' ? 40 : 52;
+  const flipX = Math.cos(e.facing) < 0;
+
+  const drawn = enemyTileset.draw(ctx, spriteKey, {
+    x: e.x,
+    y: e.y - 3,
+    size: spriteSize,
+    timeSec: nowSec,
+    fps: e.type === 'SWARMER' ? 10 : 6,
+    phaseOffset: (e.x + e.y) * 0.01,
+    flipX,
+    hitFlash: e.hitFlash > 0,
+    chilled: e.chillTimer > 0,
+  });
+
+  if (!drawn) {
+    ctx.fillStyle = elColor;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+    ctx.fill();
   }
 
-  // Crisp HP Bar
-  const bw = e.radius * 2.3;
-  ctx.fillStyle = 'rgba(7, 11, 20, 0.88)';
-  ctx.fillRect(-bw / 2, -e.radius - 17, bw, 5);
+  // Crisp HP Bar above sprite
+  const bw = Math.max(36, e.radius * 2.2);
+  const barY = e.y - spriteSize * 0.54 - 8;
+  ctx.fillStyle = 'rgba(7, 11, 20, 0.9)';
+  ctx.fillRect(e.x - bw / 2, barY, bw, 5);
   ctx.fillStyle = elColor;
-  ctx.fillRect(-bw / 2, -e.radius - 17, bw * Math.max(0, e.hp / e.maxHp), 5);
-  ctx.restore();
+  ctx.fillRect(e.x - bw / 2, barY, bw * Math.max(0, e.hp / e.maxHp), 5);
 }
 
 /**
  * GAME 2 ENEMIES: Clockwork Sentinel & Foundry Automaton
+ * Rendered using the unified pixel-art EnemyTileset sprite sheet.
  */
 export function drawCitadelEnemy(
   ctx: CanvasRenderingContext2D,
@@ -535,55 +508,37 @@ export function drawCitadelEnemy(
   nowSec: number
 ): void {
   const isHeavy = e.type === 'automaton';
-  const dir = e.vx >= 0 ? 1 : -1;
-  const w = isHeavy ? 36 : 28;
-  const h = isHeavy ? 46 : 38;
-  const bob = Math.sin(nowSec * 8 + e.x * 0.05) * 1.6;
+  const spriteSize = isHeavy ? 60 : 50;
+  const flipX = e.vx < 0;
 
-  ctx.save();
-  ctx.translate(e.x, e.y + bob);
+  const drawn = enemyTileset.draw(ctx, isHeavy ? 'automaton' : 'sentinel', {
+    x: e.x,
+    y: e.y - 4,
+    size: spriteSize,
+    timeSec: nowSec,
+    fps: isHeavy ? 5.5 : 7.5,
+    phaseOffset: e.x * 0.02,
+    flipX,
+    hitFlash: e.hitFlash > 0,
+  });
 
-  // Brass Chassis
-  const bodyColor = e.hitFlash > 0 ? '#ffffff' : isHeavy ? '#92400e' : '#7f1d1d';
-  const trimColor = isHeavy ? '#fbbf24' : '#fca5a5';
-  ctx.fillStyle = bodyColor;
-  ctx.strokeStyle = trimColor;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.roundRect(-w / 2, -h / 2 + 4, w, h - 6, 7);
-  ctx.fill();
-  ctx.stroke();
-
-  // Shoulder Pauldrons
-  ctx.fillStyle = isHeavy ? '#d97706' : '#991b1b';
-  ctx.beginPath();
-  ctx.arc(-w / 2 + 3, -h / 2 + 12, isHeavy ? 8 : 6, 0, Math.PI * 2);
-  ctx.arc(w / 2 - 3, -h / 2 + 12, isHeavy ? 8 : 6, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Furnace Core / Glowing Visor
-  ctx.fillStyle = '#fde047';
-  ctx.shadowColor = '#f59e0b';
-  ctx.shadowBlur = 8;
-  ctx.fillRect(dir > 0 ? 2 : -11, -h / 2 + 11, 9, 4);
-  if (isHeavy) {
-    ctx.beginPath();
-    ctx.arc(0, 4, 5.5, 0, Math.PI * 2);
-    ctx.fill();
+  if (!drawn) {
+    ctx.fillStyle = isHeavy ? '#b45309' : '#991b1b';
+    ctx.fillRect(e.x - 14, e.y - 20, 28, 40);
   }
-  ctx.shadowBlur = 0;
 
   // HP Bar
-  const bw = w + 10;
+  const bw = isHeavy ? 46 : 36;
+  const barY = e.y - spriteSize * 0.56 - 6;
   ctx.fillStyle = 'rgba(10, 8, 20, 0.9)';
-  ctx.fillRect(-bw / 2, -h / 2 - 11, bw, 4.5);
+  ctx.fillRect(e.x - bw / 2, barY, bw, 4.5);
   ctx.fillStyle = isHeavy ? '#f59e0b' : '#ef4444';
-  ctx.fillRect(-bw / 2, -h / 2 - 11, bw * Math.max(0, e.hp / e.maxHp), 4.5);
-  ctx.restore();
+  ctx.fillRect(e.x - bw / 2, barY, bw * Math.max(0, e.hp / e.maxHp), 4.5);
 }
 
 /**
  * GAME 3 ENEMIES: Valley Raider, Iron Bulwark Knight, Siege Golem Boss
+ * Rendered using the unified pixel-art EnemyTileset sprite sheet.
  */
 export function drawSiegeEnemy(
   ctx: CanvasRenderingContext2D,
@@ -597,83 +552,59 @@ export function drawSiegeEnemy(
     facing: number;
     attackCd: number;
     flash: number;
-  }
+  },
+  nowSec = performance.now() / 1000
 ): void {
-  drawDropShadow(ctx, e.x, e.y + e.r * 0.72, e.r * 0.98, e.r * 0.55);
+  drawDropShadow(ctx, e.x, e.y + e.r * 0.85, e.r * 0.98, e.r * 0.48);
 
   if (e.type === 'golem' && e.attackCd > 0 && e.attackCd < 0.45) {
-    drawTelegraphRing(ctx, e.x, e.y, e.r + 22, 1 - e.attackCd / 0.45, '#f97316');
+    drawTelegraphRing(ctx, e.x, e.y, e.r + 24, 1 - e.attackCd / 0.45, '#f97316');
   }
 
-  ctx.save();
-  ctx.translate(e.x, e.y);
+  const spriteKey: EnemySpriteKey =
+    e.type === 'golem' ? 'siege_golem' : e.type === 'bulwark' ? 'bulwark' : 'raider';
+  const spriteSize = e.type === 'golem' ? 76 : e.type === 'bulwark' ? 54 : 46;
+  const flipX = Math.cos(e.facing) < 0;
 
-  // Body
-  if (e.type === 'golem') {
-    ctx.fillStyle = e.flash > 0 ? '#ffffff' : '#78350f';
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 3;
+  const drawn = enemyTileset.draw(ctx, spriteKey, {
+    x: e.x,
+    y: e.y - 3,
+    size: spriteSize,
+    timeSec: nowSec,
+    fps: e.type === 'raider' ? 8.5 : 5.5,
+    phaseOffset: (e.x - e.y) * 0.015,
+    flipX,
+    hitFlash: e.flash > 0,
+  });
+
+  if (!drawn) {
+    ctx.fillStyle = e.type === 'golem' ? '#78350f' : '#991b1b';
     ctx.beginPath();
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI * 2) / 8 + e.facing * 0.2;
-      const rx = Math.cos(a) * e.r;
-      const ry = Math.sin(a) * e.r;
-      if (i === 0) ctx.moveTo(rx, ry);
-      else ctx.lineTo(rx, ry);
-    }
-    ctx.closePath();
+    ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
+  }
 
-    // Glowing Molten Rune Eyes
+  // Iron Bulwark Directional Golden Tower Shield Arc (clearly shows protected frontal cone!)
+  if (e.type === 'bulwark') {
     ctx.save();
-    ctx.rotate(e.facing);
-    ctx.fillStyle = '#fde047';
-    ctx.shadowColor = '#f97316';
-    ctx.shadowBlur = 10;
-    ctx.fillRect(10, -8, 6, 4);
-    ctx.fillRect(10, 4, 6, 4);
+    ctx.translate(e.x, e.y);
+    ctx.strokeStyle = '#fbbf24';
+    ctx.shadowColor = '#f59e0b';
+    ctx.shadowBlur = 9;
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, e.r + 9, e.facing - 1.0, e.facing + 1.0);
+    ctx.stroke();
     ctx.shadowBlur = 0;
     ctx.restore();
-  } else {
-    ctx.fillStyle = e.flash > 0 ? '#ffffff' : e.type === 'bulwark' ? '#334155' : '#991b1b';
-    ctx.strokeStyle = e.type === 'bulwark' ? '#cbd5e1' : '#fca5a5';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(0, 0, e.r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Helm + Eye direction
-    ctx.save();
-    ctx.rotate(e.facing);
-    ctx.fillStyle = e.type === 'bulwark' ? '#94a3b8' : '#450a0a';
-    ctx.beginPath();
-    ctx.arc(3, 0, e.r * 0.48, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(e.r * 0.4, -3, 4, 6);
-    ctx.restore();
-
-    // Iron Bulwark Curved Golden Tower Shield
-    if (e.type === 'bulwark') {
-      ctx.strokeStyle = '#fbbf24';
-      ctx.shadowColor = '#f59e0b';
-      ctx.shadowBlur = 8;
-      ctx.lineWidth = 6.5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.arc(0, 0, e.r + 6.5, e.facing - 1.0, e.facing + 1.0);
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-    }
   }
 
   // HP Bar
-  const bw = e.r * 2.3;
+  const bw = Math.max(36, e.r * 2.2);
+  const barY = e.y - spriteSize * 0.56 - 6;
   ctx.fillStyle = 'rgba(10, 16, 12, 0.9)';
-  ctx.fillRect(-bw / 2, -e.r - 16, bw, 4.5);
+  ctx.fillRect(e.x - bw / 2, barY, bw, 4.5);
   ctx.fillStyle = e.type === 'golem' ? '#f59e0b' : '#ef4444';
-  ctx.fillRect(-bw / 2, -e.r - 16, bw * Math.max(0, e.hp / e.maxHp), 4.5);
-  ctx.restore();
+  ctx.fillRect(e.x - bw / 2, barY, bw * Math.max(0, e.hp / e.maxHp), 4.5);
 }

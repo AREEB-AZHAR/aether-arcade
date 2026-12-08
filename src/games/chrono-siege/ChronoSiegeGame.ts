@@ -833,9 +833,9 @@ export class ChronoSiegeGame implements IGameInstance {
       ctx.strokeRect(w.x, w.y, w.w, w.h);
     }
 
-    // 6. Enemies
+    // 6. Enemies (Pixel-Art Tileset)
     for (const e of this.world.enemies) {
-      drawSiegeEnemy(ctx, e);
+      drawSiegeEnemy(ctx, e, nowSec);
     }
 
     // 7. Hero: Kaelen

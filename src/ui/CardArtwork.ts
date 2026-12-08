@@ -1,4 +1,5 @@
 import { drawClockworkGear } from '../engine/BackgroundRenderer';
+import { enemyTileset } from '../engine/EnemyTileset';
 import { drawKaelen, drawSeraphina, drawVaelen } from '../engine/SpriteRenderer';
 
 /**
@@ -76,7 +77,7 @@ function drawRuneslingerPreview(ctx: CanvasRenderingContext2D, w: number, h: num
   ctx.fill();
   ctx.stroke();
 
-  // Distant Shrine Island
+  // Distant Shrine Island + Shrine Warden sprite from tileset
   ctx.fillStyle = '#1f152e';
   ctx.strokeStyle = '#f97316';
   ctx.lineWidth = 2;
@@ -84,6 +85,8 @@ function drawRuneslingerPreview(ctx: CanvasRenderingContext2D, w: number, h: num
   ctx.ellipse(244, 76, 46, 30, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
+
+  enemyTileset.draw(ctx, 'shrine_warden', { x: 244, y: 66, size: 46, timeSec: t, fps: 6, flipX: true });
 
   // Spell Bolts flying across
   for (let i = 0; i < 3; i++) {
@@ -153,6 +156,17 @@ function drawAetherClockPreview(ctx: CanvasRenderingContext2D, w: number, h: num
   ctx.fillStyle = '#fef08a';
   ctx.fillRect(-5, -5, 10, 10);
   ctx.restore();
+
+  // Patrolling Clockwork Sentinel from tileset
+  const patrolX = 215 + Math.sin(t * 1.4) * 28;
+  enemyTileset.draw(ctx, 'sentinel', {
+    x: patrolX,
+    y: 124,
+    size: 44,
+    timeSec: t,
+    fps: 7,
+    flipX: Math.cos(t * 1.4) < 0,
+  });
 
   // Hero Seraphina mid-recoil hover
   const jumpY = 112 + Math.sin(t * 2.4) * 8;
@@ -237,6 +251,9 @@ function drawChronoSiegePreview(ctx: CanvasRenderingContext2D, w: number, h: num
   ctx.arc(32, 34, 24, 0, Math.PI * 2);
   ctx.arc(286, 148, 28, 0, Math.PI * 2);
   ctx.fill();
+
+  // Iron Bulwark Knight guarding the stone wall from tileset
+  enemyTileset.draw(ctx, 'bulwark', { x: 196, y: 88, size: 46, timeSec: t, fps: 6, flipX: true });
 
   // Hero Kaelen
   drawKaelen(ctx, 84, 108, 0.98, -0.17, false, t, { moveSpeed: 30 });
