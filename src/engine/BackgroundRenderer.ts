@@ -1,7 +1,9 @@
 /**
- * Custom Procedural Multi-Layer Animated Backgrounds for Aether Arcade.
+ * Custom Multi-Layer Pixel-Art & Atmospheric Backgrounds for Aether Arcade.
  * Powers the Home/Menu screen and each of the three distinct game worlds.
  */
+
+import { worldArt } from './WorldArt';
 
 export interface StarMote {
   x: number;
@@ -290,19 +292,28 @@ export function drawCitadelBackdrop(
   gears: ClockGear[],
   nowSec: number
 ): void {
-  const sky = ctx.createLinearGradient(0, 0, 0, viewH);
-  sky.addColorStop(0, '#090714');
-  sky.addColorStop(0.55, '#151029');
-  sky.addColorStop(1, '#1d1326');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, viewW, viewH);
+  const drewArt = worldArt.drawScalingParallax(ctx, 'citadel', viewW, viewH, camX, camY, nowSec);
+
+  if (!drewArt) {
+    const sky = ctx.createLinearGradient(0, 0, 0, viewH);
+    sky.addColorStop(0, '#090714');
+    sky.addColorStop(0.55, '#151029');
+    sky.addColorStop(1, '#1d1326');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, viewW, viewH);
+  }
 
   // Volumetric Stained-Glass Moonbeams
   ctx.save();
+  const beamAlphaAmber = drewArt ? 0.042 : 0.06;
+  const beamAlphaViolet = drewArt ? 0.038 : 0.055;
   for (let i = 0; i < 4; i++) {
     const beamX = ((i * 420 - camX * 0.14) % (viewW + 500) + (viewW + 500)) % (viewW + 500) - 200;
     const grad = ctx.createLinearGradient(beamX, 0, beamX + 180, viewH);
-    grad.addColorStop(0, i % 2 === 0 ? 'rgba(251, 191, 36, 0.06)' : 'rgba(168, 85, 247, 0.055)');
+    grad.addColorStop(
+      0,
+      i % 2 === 0 ? `rgba(251, 191, 36, ${beamAlphaAmber})` : `rgba(168, 85, 247, ${beamAlphaViolet})`
+    );
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -328,14 +339,14 @@ export function drawCitadelBackdrop(
       g.teeth,
       g.angle + nowSec * g.speed,
       g.color,
-      'rgba(217, 119, 6, 0.025)'
+      drewArt ? 'rgba(217, 119, 6, 0.018)' : 'rgba(217, 119, 6, 0.025)'
     );
   }
 }
 
 /**
  * Custom Backdrop for Runeslinger: Shattered Isles:
- * Astral void with nebula clouds, multi-depth drifting starfield, and distant crystalline floating monoliths.
+ * Multi-layer pixel-art astral sky-isles parallax layered with animated twinkling starlight.
  */
 export function drawArchipelagoBackdrop(
   ctx: CanvasRenderingContext2D,
@@ -346,69 +357,113 @@ export function drawArchipelagoBackdrop(
   stars: StarMote[],
   nowSec: number
 ): void {
-  const sky = ctx.createRadialGradient(
-    viewW * 0.5,
-    viewH * 0.45,
-    40,
-    viewW * 0.5,
-    viewH * 0.5,
-    Math.max(viewW, viewH) * 0.85
-  );
-  sky.addColorStop(0, '#0e172c');
-  sky.addColorStop(0.55, '#090f20');
-  sky.addColorStop(1, '#040710');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, viewW, viewH);
+  const drewArt = worldArt.drawScalingParallax(ctx, 'runeslinger', viewW, viewH, camX, camY, nowSec);
 
-  // Soft Parallax Nebula Clouds
-  const drawNebula = (ox: number, oy: number, r: number, color: string) => {
-    const nx = viewW / 2 + ox - camX * 0.08;
-    const ny = viewH / 2 + oy - camY * 0.08;
-    const grad = ctx.createRadialGradient(nx, ny, 0, nx, ny, r);
-    grad.addColorStop(0, color);
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(nx - r, ny - r, r * 2, r * 2);
-  };
-  drawNebula(-240, -160, 420, 'rgba(56, 189, 248, 0.09)');
-  drawNebula(280, -210, 390, 'rgba(217, 70, 239, 0.08)');
-  drawNebula(90, 220, 440, 'rgba(249, 115, 22, 0.065)');
+  if (!drewArt) {
+    const sky = ctx.createRadialGradient(
+      viewW * 0.5,
+      viewH * 0.45,
+      40,
+      viewW * 0.5,
+      viewH * 0.5,
+      Math.max(viewW, viewH) * 0.85
+    );
+    sky.addColorStop(0, '#0e172c');
+    sky.addColorStop(0.55, '#090f20');
+    sky.addColorStop(1, '#040710');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, viewW, viewH);
 
-  // Twinkling Starfield
+    // Soft Parallax Nebula Clouds (fallback when art is not yet loaded)
+    const drawNebula = (ox: number, oy: number, r: number, color: string) => {
+      const nx = viewW / 2 + ox - camX * 0.08;
+      const ny = viewH / 2 + oy - camY * 0.08;
+      const grad = ctx.createRadialGradient(nx, ny, 0, nx, ny, r);
+      grad.addColorStop(0, color);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(nx - r, ny - r, r * 2, r * 2);
+    };
+    drawNebula(-240, -160, 420, 'rgba(56, 189, 248, 0.09)');
+    drawNebula(280, -210, 390, 'rgba(217, 70, 239, 0.08)');
+    drawNebula(90, 220, 440, 'rgba(249, 115, 22, 0.065)');
+  }
+
+  // Twinkling Starfield & Sky-Dust Motes
   const span = 2200;
+  const starScale = drewArt ? 0.68 : 1;
   for (const s of stars) {
     const sx = ((s.x - camX * 0.22) % span + span) % span - 300;
     const sy = ((s.y - camY * 0.22) % span + span) % span - 300;
     if (sx < -10 || sx > viewW + 10 || sy < -10 || sy > viewH + 10) continue;
     const tw = 0.55 + 0.45 * Math.sin(nowSec * 2.4 + s.twinkleOffset);
-    ctx.globalAlpha = s.alpha * tw;
+    ctx.globalAlpha = s.alpha * tw * starScale;
     ctx.fillStyle = s.color;
-    ctx.beginPath();
-    ctx.arc(sx, sy, s.size, 0, Math.PI * 2);
-    ctx.fill();
+    const px = Math.round(sx);
+    const py = Math.round(sy);
+    const sz = Math.max(1.5, Math.round(s.size * 1.4));
+    ctx.fillRect(px, py, sz, sz);
   }
   ctx.globalAlpha = 1;
 }
 
 /**
- * Custom World Ground Backdrop for Chrono-Siege: The Last Bastion:
- * Lush dusk forest terrain with subtle meadow contours, atmospheric radial vignette & drifting fireflies.
+ * Custom World Backdrop for Chrono-Siege: The Last Bastion:
+ * Scaling multi-layer pixel-art dusk forest valley parallax with subtle vignette & fireflies.
  */
 export function drawValleyScreenBackdrop(
   ctx: CanvasRenderingContext2D,
   viewW: number,
-  viewH: number
+  viewH: number,
+  camX = 0,
+  camY = 0,
+  nowSec = 0
 ): void {
-  const grad = ctx.createRadialGradient(
+  const drewArt = worldArt.drawScalingParallax(ctx, 'siege', viewW, viewH, camX, camY, nowSec);
+
+  if (!drewArt) {
+    const grad = ctx.createRadialGradient(
+      viewW * 0.5,
+      viewH * 0.5,
+      80,
+      viewW * 0.5,
+      viewH * 0.5,
+      Math.max(viewW, viewH) * 0.78
+    );
+    grad.addColorStop(0, '#132219');
+    grad.addColorStop(1, '#09110c');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, viewW, viewH);
+    return;
+  }
+
+  // Subtle dusk atmospheric edge vignette so foreground stone walls & actors pop cleanly
+  const vignette = ctx.createRadialGradient(
     viewW * 0.5,
     viewH * 0.5,
-    80,
+    Math.min(viewW, viewH) * 0.26,
     viewW * 0.5,
     viewH * 0.5,
     Math.max(viewW, viewH) * 0.78
   );
-  grad.addColorStop(0, '#132219');
-  grad.addColorStop(1, '#09110c');
-  ctx.fillStyle = grad;
+  vignette.addColorStop(0, 'rgba(8, 16, 12, 0.04)');
+  vignette.addColorStop(1, 'rgba(5, 10, 8, 0.36)');
+  ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, viewW, viewH);
+
+  // Lightweight drifting golden twilight fireflies (zero shadowBlur, zero allocations)
+  const wSpan = Math.max(1, viewW + 40);
+  const hSpan = Math.max(1, viewH + 40);
+  ctx.fillStyle = '#fde68a';
+  for (let i = 0; i < 14; i++) {
+    const seedX = (i * 197.3) % wSpan;
+    const seedY = (i * 113.7) % hSpan;
+    const fx = (((seedX - camX * 0.16 + nowSec * (8 + (i % 4) * 3)) % wSpan) + wSpan) % wSpan - 20;
+    const fy =
+      (((seedY - camY * 0.12 + Math.sin(nowSec * 1.4 + i * 1.7) * 14) % hSpan) + hSpan) % hSpan - 20;
+    const pulse = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(nowSec * 3.1 + i * 2.3));
+    ctx.globalAlpha = pulse;
+    ctx.fillRect(Math.round(fx), Math.round(fy), 2, 2);
+  }
+  ctx.globalAlpha = 1;
 }

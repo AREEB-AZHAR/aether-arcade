@@ -62,6 +62,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
 
   const render = () => {
     const showRange = settingsStore.getShowEnemyRange();
+    const aimAssist = settingsStore.getAimAssist();
     const defs = GAME_KEYBIND_DEFS[activeGame];
     const isMobile = isMobilePlatform();
 
@@ -79,6 +80,16 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
               <div class="toggle-sub">Display aggro range circles &amp; guard sight cones around enemies</div>
             </div>
             <input type="checkbox" id="st-range-toggle" class="toggle-checkbox" ${showRange ? 'checked' : ''} />
+          </label>
+        </div>
+
+        <div class="settings-section">
+          <label class="toggle-row" for="st-aim-assist-toggle">
+            <div>
+              <div class="toggle-title">Mobile Aim Assist</div>
+              <div class="toggle-sub">Auto-lock onto visible enemies and magnetize touch joystick aim</div>
+            </div>
+            <input type="checkbox" id="st-aim-assist-toggle" class="toggle-checkbox" ${aimAssist ? 'checked' : ''} />
           </label>
         </div>
 
@@ -148,6 +159,10 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
 
     overlay.querySelector<HTMLInputElement>('#st-range-toggle')?.addEventListener('change', (e) => {
       settingsStore.setShowEnemyRange((e.target as HTMLInputElement).checked);
+    });
+
+    overlay.querySelector<HTMLInputElement>('#st-aim-assist-toggle')?.addEventListener('change', (e) => {
+      settingsStore.setAimAssist((e.target as HTMLInputElement).checked);
     });
 
     overlay.querySelector('#st-open-touch-editor')?.addEventListener('click', () => {

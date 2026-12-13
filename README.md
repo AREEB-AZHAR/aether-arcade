@@ -14,12 +14,14 @@
 - **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with **true `requestAnimationFrame` halting** while paused, inside modals, or when the tab is hidden (`visibilitychange`), plus **Chrono-Forge Bullet-Time** scaling and single-frame repainting for live settings changes.
 - **`Camera.ts`** — Decoupled world-space camera with **Aim-Lead interpolation**, **720p virtual viewport scaling**, exponential spring-damper screen shake, and zero-allocation **frustum culling bounds (`getVisibleBounds`)** so off-screen worlds, enemies, projectiles, and particles never waste draw calls.
 - **`InputManager.ts` & `Platform.ts`** — Startup desktop vs. mobile detection (`Capacitor.isNativePlatform()` + media pointer queries) plus landscape lock (`sensorLandscape` on Android + rotate-to-landscape guard on mobile browsers). Touch DOM and listeners are **only mounted on mobile** (or on-demand in the Touch Layout Editor).
-- **`SettingsStore.ts`, `SettingsModal.ts` & `TouchLayoutEditor.ts`** — Persistent per-game **Keyboard Keybinds** (with dynamic in-game key legends), **Drag-and-Drop HUD, Map & Touch Controls Customizer** (reposition & resize the Minimap/Radar `70%–145%` on Desktop & Mobile plus every virtual stick and button on Mobile, with viewport-edge clamping, button opacity, and percentage-based persistence), and a one-click **Show/Hide Enemy Detection Range** toggle.
-- **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect & circle-vs-circle obstacle collision, and an epsilon-guarded **Slab-Method Ray-AABB Line-of-Sight raycaster** (staggered across ticks for active enemies only; distant off-screen enemies sleep via fast squared-distance culling).
+- **`SettingsStore.ts`, `SettingsModal.ts` & `TouchLayoutEditor.ts`** — Persistent per-game **Keyboard Keybinds** (with dynamic in-game key legends), **Mobile Aim Assist** toggle (auto-lock onto visible enemies and magnetize touch joystick aim), **Drag-and-Drop HUD, Map & Touch Controls Customizer** (reposition & resize the Minimap/Radar `70%–145%` on Desktop & Mobile plus every virtual stick and button on Mobile, with viewport-edge clamping, button opacity, and percentage-based persistence), and a one-click **Show/Hide Enemy Detection Range** toggle.
+- **`CombatUtils.ts`** — Shared visibility-gated combat rules (`isEnemyEngageable` blocking off-screen and out-of-aggro sniping), magnetic mobile aim-assist & idle target auto-lock (`resolveAimAssist`), crisp zero-blur animated corner-bracket target reticle (`drawTargetLockReticle`), and 8-directional input snapping (`snap8Direction` with wider `50°` cardinal cones and `40°` diagonals).
+- **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect & circle-vs-circle obstacle collision, swept segment-vs-rect projectile checks, and an epsilon-guarded **Slab-Method Ray-AABB Line-of-Sight raycaster** (staggered across ticks for active enemies only; distant off-screen enemies sleep via fast squared-distance culling).
+- **`WorldArt.ts`** — Handcrafted pixel-art world scenery & tile atlas manager preloading 9 seamless `320×180` multi-layer parallax backgrounds (`bg-*-far/mid/near.png`) and 3 `256×64` (`8×2` @ `32×32`) world tile atlases (`tiles-citadel.png`, `tiles-siege.png`, `tiles-runeslinger.png`), with integer nearest-neighbor parallax scaling (`drawScalingParallax`), exact-bounds tiled walls (`drawTiledWall`), single-tile sprite rendering (`drawTile`), and `WeakMap`-cached offscreen `CanvasPattern` fills (`getPattern`) for zero per-frame allocations.
 - **`EnemyTileset.ts`** — Pixel-art sprite-sheet loader & animator (`public/assets/enemies-tileset.png`, `32×32` tiles, 10 enemy archetypes × 4 animation frames) with nearest-neighbor scaling (`imageSmoothingEnabled = false`), pre-baked offscreen **Hit-Flash** & **Frost-Chill** variants, and `whenReady()` loading synchronization.
-- **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Multi-layer parallax worlds (twilit astrolabe observatory, gothic cathedral clockwork gears, astral sky-islands, dusk forest valley), illustrated heroes (**Vaelen**, **Seraphina**, **Kaelen**), zero-blur translucent glow halos, and `0.4s` attack telegraph rings.
+- **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Multi-layer scaling pixel-art parallax worlds (twilit astrolabe observatory, gothic stained-glass cathedral & clockwork gears, astral sky-islands, dusk highland forest valley), illustrated heroes (**Vaelen**, **Seraphina**, **Kaelen**), zero-blur translucent glow halos, and crisp attack windup telegraphs.
 - **`ParticleSystem.ts`** — Pooled sparks, shockwave rings, and floating damage callouts.
-- **Dedicated Multi-Page Game Loader (`src/pages/` & `src/ui/LoadingScreen.ts`)** — Each title runs on its own standalone page (`runeslinger.html`, `aether-clock.html`, `chrono-siege.html`) with a full-bleed gameplay image Loading Screen while preloading the enemy tileset.
+- **Dedicated Multi-Page Game Loader (`src/pages/` & `src/ui/LoadingScreen.ts`)** — Each title runs on its own standalone page (`runeslinger.html`, `aether-clock.html`, `chrono-siege.html`) with a full-bleed gameplay image Loading Screen while preloading both `enemyTileset` and `worldArt` so pixel-art scenery and sprites are ready on frame 1.
 - **Flexible Fixed-Container Game Grid (`src/ui/MenuScreen.ts`)** — Every game card keeps a fixed container size (`312px × 438px`, clamped safely on narrow phones) while the column count scales automatically from 1 column on phones to 3+ columns on desktop/ultrawide screens.
 
 ---
@@ -62,11 +64,14 @@ All 10 monster archetypes across the three games animate from a single `128×320
 ### Dedicated Game Loading Screen
 ![Game Loading Screen](docs/screenshots/loading-screen.png)
 
-### Included Games
+### Included Games (Desktop 1280×800)
 | Runeslinger: Shattered Isles | Aether-Clock Citadel | Chrono-Siege: The Last Bastion |
 | :---: | :---: | :---: |
 | ![Runeslinger](docs/screenshots/game-runeslinger.png) | ![Aether-Clock Citadel](docs/screenshots/game-aether-clock.png) | ![Chrono-Siege](docs/screenshots/game-chrono-siege.png) |
-| **Hero:** Vaelen *(Oathbound Arcanist)*<br/>3-slot modular spell forge (Core + Form + Catalyst), 25% Bullet-Time rune swapping, procedural sky-islands, Shrine Wardens & Arch-Runesmith boss. | **Hero:** Seraphina *(Chrono-Dragoon)*<br/>120-second time-loop Metroidvania across 5 interconnected castle wings with Flintlock Recoil-Jumps, Rapier Shell-Siphoning & 4 loop-persistent Elemental Seals. | **Hero:** Kaelen *(Valley Tether-Warden)*<br/>Single-bolt enchanted Tether-Crossbow with `1.25x` backstab yank slicing, shielded Bulwark Knights, Alchemical Barrels, Spike Traps & Outpost Blueprints. |
+| **Hero:** Vaelen *(Oathbound Arcanist)*<br/>3-slot modular spell forge (Core + Form + Catalyst), 25% Bullet-Time rune swapping, pixel-art astral sky-islands, light bridges, telegraphed Shrine Wardens & Arch-Runesmith boss. | **Hero:** Seraphina *(Chrono-Dragoon)*<br/>120-second time-loop Metroidvania across 5 gothic cathedral wings with full 8-directional Air-Dash/Phase-Shift, Flintlock Recoil-Jumps, dual-stick mobile aiming, Rapier Shell-Siphoning & 4 loop-persistent Seals. | **Hero:** Kaelen *(Valley Tether-Warden)*<br/>Highland fortress bastion with enchanted Tether-Crossbow, `1.25x` backstab yank slicing, active telegraphed Raider lunges & Bulwark shield-bash slams, Alchemical Barrels, Spike Traps & Outpost liberation. |
+
+### Mobile Landscape Controls & Aim-Assist (844×390)
+![Aether-Clock Mobile Landscape Twin-Stick HUD](docs/screenshots/mobile-citadel-landscape.png)
 
 ---
 
@@ -83,27 +88,37 @@ aether-arcade/
 │   └── screenshots/                  # Verified UI, loading, tileset & gameplay screenshots
 ├── public/
 │   ├── assets/
-│   │   ├── enemies-tileset.png       # 128x320 pixel-art enemy sprite sheet (10x4 @ 32x32)
-│   │   ├── enemies-tileset.json      # Sprite atlas metadata
-│   │   ├── loading-runeslinger.png   # Full-bleed loading artwork for Runeslinger
-│   │   ├── loading-aether-clock.png  # Full-bleed loading artwork for Aether-Clock Citadel
-│   │   └── loading-chrono-siege.png  # Full-bleed loading artwork for Chrono-Siege
-│   ├── icon.svg                      # App icon
-│   └── manifest.webmanifest          # Web app manifest
+│   │   ├── bg-runeslinger-{far,mid,near}.png  # 320x180 seamless astral parallax layers
+│   │   ├── bg-citadel-{far,mid,near}.png      # 320x180 seamless gothic cathedral parallax layers
+│   │   ├── bg-siege-{far,mid,near}.png        # 320x180 seamless dusk highland valley parallax layers
+│   │   ├── tiles-runeslinger.png              # 256x64 (8x2 @ 32x32) sky-isle, bridge & obelisk atlas
+│   │   ├── tiles-citadel.png                  # 256x64 (8x2 @ 32x32) cathedral wall, grate, torch & lava atlas
+│   │   ├── tiles-siege.png                    # 256x64 (8x2 @ 32x32) bastion wall, road, tree & barrel atlas
+│   │   ├── world-art.json                     # Manifest indexing all 12 world PNGs & 48 named tiles
+│   │   ├── enemies-tileset.png                # 128x320 pixel-art enemy sprite sheet (10x4 @ 32x32)
+│   │   ├── enemies-tileset.json               # Sprite atlas metadata
+│   │   ├── loading-runeslinger.png            # Full-bleed loading artwork for Runeslinger
+│   │   ├── loading-aether-clock.png           # Full-bleed loading artwork for Aether-Clock Citadel
+│   │   └── loading-chrono-siege.png           # Full-bleed loading artwork for Chrono-Siege
+│   ├── icon.svg                               # App icon
+│   └── manifest.webmanifest                   # Web app manifest
 ├── scripts/
-│   └── build-enemy-tileset.mjs       # Reproducible pixel-art tileset generator
+│   ├── build-enemy-tileset.mjs                # Reproducible pixel-art enemy tileset generator
+│   └── build-world-art.mjs                    # Reproducible pixel-art parallax & tile atlas compiler
 ├── src/
-│   ├── engine/                       # Shared reusable AetherEngine
-│   │   ├── types.ts                  # IGameInstance, GameMetadata & primitives
-│   │   ├── GameLoop.ts               # Fixed 60Hz loop & Bullet-Time scaling
-│   │   ├── Camera.ts                 # Aim-Lead, 720p virtual scaling & shake
-│   │   ├── InputManager.ts           # Keyboard, Mouse, Gamepad & Touch sticks
-│   │   ├── Platform.ts               # Startup Desktop vs. Mobile detection
-│   │   ├── Physics.ts                # Platformer, obstacle & Line-of-Sight raycast utilities
-│   │   ├── ParticleSystem.ts         # Sparks, shockwave rings & damage callouts
-│   │   ├── EnemyTileset.ts           # Pixel-art enemy tileset loader & animator
-│   │   ├── BackgroundRenderer.ts     # Animated Hub + 3 world parallax backdrops
-│   │   └── SpriteRenderer.ts         # Illustrated heroes, tileset enemies & telegraphs
+│   ├── engine/                                # Shared reusable AetherEngine
+│   │   ├── types.ts                           # IGameInstance, GameMetadata & primitives
+│   │   ├── GameLoop.ts                        # Fixed 60Hz loop & Bullet-Time scaling
+│   │   ├── Camera.ts                          # Aim-Lead, 720p virtual scaling & shake
+│   │   ├── InputManager.ts                    # Keyboard, Mouse, Gamepad & Touch sticks
+│   │   ├── Platform.ts                        # Startup Desktop vs. Mobile detection
+│   │   ├── Physics.ts                         # Platformer, obstacle & Line-of-Sight raycast utilities
+│   │   ├── CombatUtils.ts                     # Engagement range guard, mobile aim-assist, reticle & 8-way snap
+│   │   ├── ParticleSystem.ts                  # Sparks, shockwave rings & damage callouts
+│   │   ├── WorldArt.ts                        # Scaling parallax, tiled walls & cached CanvasPattern atlas
+│   │   ├── EnemyTileset.ts                    # Pixel-art enemy tileset loader & animator
+│   │   ├── BackgroundRenderer.ts              # Animated Hub + 3 pixel-art scaling parallax backdrops
+│   │   └── SpriteRenderer.ts                  # Illustrated heroes, tileset enemies & telegraphs
 │   ├── pages/                        # Standalone game page bootstraps
 │   │   ├── bootGamePage.ts           # Shared loading-screen & GameShell bootstrapper
 │   │   ├── runeslinger.ts
@@ -161,6 +176,9 @@ npm run preview
 
 # Regenerate the pixel-art enemy tileset (if editing scripts/build-enemy-tileset.mjs)
 npm run build:tileset
+
+# Regenerate the 9 pixel-art parallax layers & 3 world tile atlases (if editing scripts/build-world-art.mjs)
+npm run build:world-art
 ```
 
 ### 3. Run / Build on Windows Desktop (Tauri v2)
@@ -197,6 +215,12 @@ The compiled debug APK outputs to `android/app/build/outputs/apk/debug/app-debug
 ---
 
 ## Recent Updates
+- **Handcrafted Pixel-Art Parallax Worlds, Tile Atlases, Stronger Combat, Anti-Sniping, Mobile Aim-Assist & 8-Way Dash:**
+  - **Pixel-Art World Scenery & Scaling Parallax (`scripts/build-world-art.mjs`, `src/engine/WorldArt.ts`):** Compiled 9 seamless `320×180` parallax backgrounds (`bg-{runeslinger,citadel,siege}-{far,mid,near}.png`) and 3 `256×64` (`8×2` @ `32×32`) tile atlases (`tiles-{citadel,siege,runeslinger}.png`) indexed in `public/assets/world-art.json`. Upgraded all three realms to render crisp nearest-neighbor integer-scaled parallax, beveled tiled walls (`drawTiledWall`), cached `CanvasPattern` floors (`getPattern`), animated torches/braziers/molten lava, gothic pilaster arch bays, highland bastion cliffs, and elemental pixel obelisks.
+  - **Shared Combat & Aim-Assist Engine (`src/engine/CombatUtils.ts`):** Added `isEnemyEngageable()` + max projectile/bolt range clamps (`440px`–`460px`) across all three games to block off-screen and out-of-aggro sniping (deflecting with `"OUT OF RANGE"` ward sparks), `resolveAimAssist()` for mobile `±22°` magnetic stick aiming and idle auto-lock with animated corner-bracket `drawTargetLockReticle()`, and `snap8Direction()` (`50°` cardinal / `40°` diagonal cones).
+  - **Aether-Clock Citadel 8-Way Air-Dash & Mobile Dual-Stick Overhaul:** Upgraded `triggerDashOrPhase()` to full 8-directional dashing (including straight UP and upward diagonals on both keyboard and left joystick with smooth post-dash momentum damping), added swept bullet-vs-wall collision to stop phase-gate tunneling, upgraded mobile touch controls to an ergonomic non-overlapping twin-stick layout (`8-Way Move Stick` + golden `Aim & Musket Stick` + `JUMP`/`DASH`/`RAPIER` + `CITADEL MAP`), and strengthened Clockwork Sentinel (`30` cleave / `22` contact) and Foundry Automaton (`36` slam / `26` orbs + 2-orb low-HP volley) combat.
+  - **Stronger Enemy Combat in Chrono-Siege & Runeslinger:** Added full `CHASE -> WINDUP (0.38s) -> STRIKE -> COOLDOWN` telegraphed melee combat to Chrono-Siege Valley Raiders (`24` blade-lunge slash) and Iron Bulwark Knights (`30` shield-bash slam), boosted Siege Golem volleys (`26` boulders, `34` slam), and increased Runeslinger threat across basic enemies (`20`–`22`), telegraphed Shrine Wardens (`24`–`28`), and the Arch-Runesmith boss (`26`–`30`) while tightening player post-hit invulnerability.
+  - **Settings & Mobile HUD Refinements:** Added a persistent **Mobile Aim Assist** toggle (`SettingsStore.ts` + `SettingsModal.ts`, default ON), repositioned Runeslinger's mobile `DASH` button cleanly above the Wand Dock, and refined the compact landscape **Customize HUD** toolbar so all controls stay overlap-free on `844×390` and `667×375`.
 - **Draggable & Resizable Minimap / Radar Across All Three Games:**
   - Converted the **Island Radar** (*Runeslinger*), **Citadel Map** (*Aether-Clock Citadel*), and **Valley Radar** (*Chrono-Siege*) into draggable, resizable (`70%–145%`) HUD cards inside **Customize HUD** (`TouchLayoutEditor.ts` + `SettingsStore.ts`), accessible from both Settings (`⚙`) and the Pause menu (`✋ Move Map` / `✋ Move HUD & Buttons`).
   - Added viewport-edge clamping so neither the map nor touch buttons can clip off-screen, responsive default map placement below top-left vitals on mobile/compact landscape (zero overlap with thumb controls), clean map-only editing on desktop PCs, and percentage-based `localStorage` persistence with one-click **Reset Default**.
@@ -205,10 +229,9 @@ The compiled debug APK outputs to `android/app/build/outputs/apk/debug/app-debug
   - Built an interactive **Drag-and-Drop Touch Controls Customizer** (`TouchLayoutEditor.ts`) letting mobile players move, resize (`75%–145%`), adjust opacity, and save/reset every virtual stick and button per game.
   - Built a **Keyboard Keybind Customizer** (`SettingsModal.ts` + `SettingsStore.ts`) with dynamic live Controls Legends across all 3 games and a one-click **Show/Hide Enemy Detection Range** toggle.
   - Hardened lifecycle & frame pacing: true `requestAnimationFrame` halting while paused/in-modals/tab-hidden, `IntersectionObserver` pausing for off-screen menu cards, lazy platform-gated touch mounting, camera frustum culling for rendering, squared-distance sleep culling for distant enemies, staggered 15Hz Line-of-Sight raycasts, and `pagehide` teardown.
-- **Multi-Page Game Architecture, Full-Bleed Loading Screens, Audio Removal & Zero-Lag Optimization:**
-  - Removed all Web Audio synthesis (`AudioSynth.ts`) and audio buttons across the entire platform.
+- **Multi-Page Game Architecture, Full-Bleed Loading Screens & Zero-Lag Optimization:**
   - Split each title onto its own dedicated Vite MPA HTML page (`runeslinger.html`, `aether-clock.html`, `chrono-siege.html`) with isolated code-split bundles and direct `./index.html?view=menu` return navigation.
-  - Added a full-bleed **Loading Screen** (`src/ui/LoadingScreen.ts`) displaying each game's gameplay image with Ken Burns zoom motion, progress bar, tip, and `enemyTileset.whenReady()` preloading.
+  - Added a full-bleed **Loading Screen** (`src/ui/LoadingScreen.ts`) displaying each game's gameplay image with Ken Burns zoom motion, progress bar, tip, and `enemyTileset.whenReady()` + `worldArt.whenReady()` preloading.
   - Eliminated ability-use lag & frame hiccups by removing all per-draw-call `ctx.shadowBlur` passes, removing `backdrop-filter` blur over the live 60 FPS canvas, removing per-hit movement hit-stop freezes, and caching HUD DOM references & obstacle arrays.
 - **Enemy AI, Line-of-Sight Combat, Obstacle Hitboxes & Platform Controls:**
   - Stripped all developer/engine copy from the Home & Menu screens so the in-game UI stays 100% player-facing.

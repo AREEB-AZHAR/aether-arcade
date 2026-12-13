@@ -1,0 +1,490 @@
+{
+  "version": 1,
+  "parallax": {
+    "runeslinger": {
+      "far": {
+        "path": "./assets/bg-runeslinger-far.png",
+        "width": 320,
+        "height": 180,
+        "tileableX": true,
+        "opaque": true
+      },
+      "mid": {
+        "path": "./assets/bg-runeslinger-mid.png",
+        "width": 320,
+        "height": 180,
+        "tileableX": true,
+        "opaque": false
+      },
+      "near": {
+        "path": "./assets/bg-runeslinger-near.png",
+        "width": 320,
+        "height": 180,
+        "tileableX": true,
+        "opaque": false
+      }
+    },
+    "citadel": {
+      "far": {
+        "path": "./assets/bg-citadel-far.png",
+        "width": 320,
+        "height": 180,
+        "tileableX": true,
+        "opaque": true
+      },
+      "mid": {
+        "path": "./assets/bg-citadel-mid.png",
+        "width": 320,
+        "height": 180,
+        "tileableX": true,
+        "opaque": false
+      },
+      "near": {
+        "path": "./assets/bg-citadel-near.png",
+        "width": 320,
+        "height": 180,
+        "tileableX": true,
+        "opaque": false
+      }
+    },
+    "siege": {
+      "far": {
+        "path": "./assets/bg-siege-far.png",
+        "width": 320,
+        "height": 180,
+        "tileableX": true,
+        "opaque": true
+      },
+      "mid": {
+        "path": "./assets/bg-siege-mid.png",
+        "width": 320,
+        "height": 180,
+        "tileableX": true,
+        "opaque": false
+      },
+      "near": {
+        "path": "./assets/bg-siege-near.png",
+        "width": 320,
+        "height": 180,
+        "tileableX": true,
+        "opaque": false
+      }
+    }
+  },
+  "atlases": {
+    "citadel": {
+      "path": "./assets/tiles-citadel.png",
+      "width": 256,
+      "height": 64,
+      "tileSize": 32,
+      "cols": 8,
+      "rows": 2,
+      "tiles": {
+        "gothic_stone_wall": {
+          "col": 0,
+          "row": 0,
+          "x": 0,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "gothic_wall_cap": {
+          "col": 1,
+          "row": 0,
+          "x": 32,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "foundry_iron_wall": {
+          "col": 2,
+          "row": 0,
+          "x": 64,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "foundry_wall_cap": {
+          "col": 3,
+          "row": 0,
+          "x": 96,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "brass_grate_platform": {
+          "col": 4,
+          "row": 0,
+          "x": 128,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "phase_gate_pillar": {
+          "col": 5,
+          "row": 0,
+          "x": 160,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "wall_torch_a": {
+          "col": 6,
+          "row": 0,
+          "x": 192,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "wall_torch_b": {
+          "col": 7,
+          "row": 0,
+          "x": 224,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "cathedral_backdrop_brick": {
+          "col": 0,
+          "row": 1,
+          "x": 0,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "gothic_stone_cracked": {
+          "col": 1,
+          "row": 1,
+          "x": 32,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "molten_lava_a": {
+          "col": 2,
+          "row": 1,
+          "x": 64,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "molten_lava_b": {
+          "col": 3,
+          "row": 1,
+          "x": 96,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "stained_glass_panel": {
+          "col": 4,
+          "row": 1,
+          "x": 128,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "gothic_pillar_trim": {
+          "col": 5,
+          "row": 1,
+          "x": 160,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "crimson_gold_banner": {
+          "col": 6,
+          "row": 1,
+          "x": 192,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "cathedral_flagstone": {
+          "col": 7,
+          "row": 1,
+          "x": 224,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        }
+      }
+    },
+    "siege": {
+      "path": "./assets/tiles-siege.png",
+      "width": 256,
+      "height": 64,
+      "tileSize": 32,
+      "cols": 8,
+      "rows": 2,
+      "tiles": {
+        "fortress_stone_wall": {
+          "col": 0,
+          "row": 0,
+          "x": 0,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "fortress_battlement_cap": {
+          "col": 1,
+          "row": 0,
+          "x": 32,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "fortress_corner_cap": {
+          "col": 2,
+          "row": 0,
+          "x": 64,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "cobblestone_road": {
+          "col": 3,
+          "row": 0,
+          "x": 96,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "forest_meadow_grass": {
+          "col": 4,
+          "row": 0,
+          "x": 128,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "pixel_pine_tree": {
+          "col": 5,
+          "row": 0,
+          "x": 160,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "broad_forest_tree": {
+          "col": 6,
+          "row": 0,
+          "x": 192,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "explosive_barrel": {
+          "col": 7,
+          "row": 0,
+          "x": 224,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "courtyard_flagstone": {
+          "col": 0,
+          "row": 1,
+          "x": 0,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "flaming_brazier_a": {
+          "col": 1,
+          "row": 1,
+          "x": 32,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "flaming_brazier_b": {
+          "col": 2,
+          "row": 1,
+          "x": 64,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "ruined_stone_rubble": {
+          "col": 3,
+          "row": 1,
+          "x": 96,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "steel_spike_trap": {
+          "col": 4,
+          "row": 1,
+          "x": 128,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "emerald_gold_banner": {
+          "col": 5,
+          "row": 1,
+          "x": 160,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "fortress_wall_cracked": {
+          "col": 6,
+          "row": 1,
+          "x": 192,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "forest_fern_stones": {
+          "col": 7,
+          "row": 1,
+          "x": 224,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        }
+      }
+    },
+    "runeslinger": {
+      "path": "./assets/tiles-runeslinger.png",
+      "width": 256,
+      "height": 64,
+      "tileSize": 32,
+      "cols": 8,
+      "rows": 2,
+      "tiles": {
+        "island_rune_stone": {
+          "col": 0,
+          "row": 0,
+          "x": 0,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "island_cliff_rim": {
+          "col": 1,
+          "row": 0,
+          "x": 32,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "astral_light_bridge": {
+          "col": 2,
+          "row": 0,
+          "x": 64,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "obsidian_violet_floor": {
+          "col": 3,
+          "row": 0,
+          "x": 96,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "obelisk_cyan": {
+          "col": 4,
+          "row": 0,
+          "x": 128,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "obelisk_ember": {
+          "col": 5,
+          "row": 0,
+          "x": 160,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "obelisk_frost": {
+          "col": 6,
+          "row": 0,
+          "x": 192,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "obelisk_amber": {
+          "col": 7,
+          "row": 0,
+          "x": 224,
+          "y": 0,
+          "width": 32,
+          "height": 32
+        },
+        "shrine_altar_pedestal": {
+          "col": 0,
+          "row": 1,
+          "x": 0,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "crystal_cluster_a": {
+          "col": 1,
+          "row": 1,
+          "x": 32,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "crystal_cluster_b": {
+          "col": 2,
+          "row": 1,
+          "x": 64,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "broken_column": {
+          "col": 3,
+          "row": 1,
+          "x": 96,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "mossy_starlight_flagstone": {
+          "col": 4,
+          "row": 1,
+          "x": 128,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "volcanic_ember_stone": {
+          "col": 5,
+          "row": 1,
+          "x": 160,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "crystalline_frost_stone": {
+          "col": 6,
+          "row": 1,
+          "x": 192,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        },
+        "boss_sanctum_stone": {
+          "col": 7,
+          "row": 1,
+          "x": 224,
+          "y": 32,
+          "width": 32,
+          "height": 32
+        }
+      }
+    }
+  }
+}

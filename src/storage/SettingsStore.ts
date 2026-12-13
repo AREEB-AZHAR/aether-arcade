@@ -55,17 +55,15 @@ export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
   runeslinger: [
     { id: 'moveStick', label: 'Move Stick', defaultPlacement: { xPct: 0.13, yPct: 0.72, scale: 1 } },
     { id: 'aimStick', label: 'Aim & Fire Stick', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
-    { id: 'dash', label: 'Dash Button', defaultPlacement: { xPct: 0.72, yPct: 0.78, scale: 1 } },
+    { id: 'dash', label: 'Dash Button', defaultPlacement: { xPct: 0.75, yPct: 0.6, scale: 1 } },
     { id: 'minimap', label: 'Island Radar Map', defaultPlacement: { xPct: 0.08, yPct: 0.87, scale: 1 } },
   ],
   'aether-clock': [
-    { id: 'left', label: 'Move Left', defaultPlacement: { xPct: 0.085, yPct: 0.78, scale: 1 } },
-    { id: 'right', label: 'Move Right', defaultPlacement: { xPct: 0.2, yPct: 0.78, scale: 1 } },
-    { id: 'drop', label: 'Drop Grate', defaultPlacement: { xPct: 0.142, yPct: 0.56, scale: 0.92 } },
-    { id: 'jump', label: 'Jump', defaultPlacement: { xPct: 0.91, yPct: 0.78, scale: 1.05 } },
-    { id: 'dash', label: 'Dash / Phase', defaultPlacement: { xPct: 0.795, yPct: 0.82, scale: 0.95 } },
-    { id: 'shoot', label: 'Musket', defaultPlacement: { xPct: 0.895, yPct: 0.52, scale: 0.96 } },
-    { id: 'slash', label: 'Rapier', defaultPlacement: { xPct: 0.78, yPct: 0.56, scale: 0.95 } },
+    { id: 'moveStick', label: '8-Way Move Stick', defaultPlacement: { xPct: 0.13, yPct: 0.72, scale: 1 } },
+    { id: 'aimStick', label: 'Aim & Musket Stick', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
+    { id: 'jump', label: 'Jump', defaultPlacement: { xPct: 0.74, yPct: 0.82, scale: 1.02 } },
+    { id: 'dash', label: 'Dash / Phase', defaultPlacement: { xPct: 0.74, yPct: 0.56, scale: 0.96 } },
+    { id: 'slash', label: 'Rapier', defaultPlacement: { xPct: 0.625, yPct: 0.76, scale: 0.92 } },
     { id: 'minimap', label: 'Citadel Map', defaultPlacement: { xPct: 0.11, yPct: 0.86, scale: 1 } },
   ],
   'chrono-siege': [
@@ -80,6 +78,7 @@ export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
 
 interface StoredSettings {
   showEnemyRange: boolean;
+  aimAssist: boolean;
   touchOpacity: number;
   keybinds: Partial<Record<GameId, Record<string, string>>>;
   touchLayouts: Partial<Record<GameId, Record<string, TouchControlPlacement>>>;
@@ -118,17 +117,24 @@ class SettingsStore {
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (!raw) {
-        return { showEnemyRange: true, touchOpacity: 0.86, keybinds: {}, touchLayouts: {} };
+        return { showEnemyRange: true, aimAssist: true, touchOpacity: 0.86, keybinds: {}, touchLayouts: {} };
       }
       const parsed = JSON.parse(raw) as Partial<StoredSettings>;
+      const touchLayouts = { ...(parsed.touchLayouts ?? {}) };
+      const acLayout = touchLayouts['aether-clock'];
+      // Reset stale pre-twin-stick Aether-Clock touch layouts so returning players get clean non-overlapping defaults
+      if (acLayout && ('left' in acLayout || 'right' in acLayout || 'shoot' in acLayout || 'drop' in acLayout)) {
+        delete touchLayouts['aether-clock'];
+      }
       return {
         showEnemyRange: parsed.showEnemyRange !== false,
+        aimAssist: parsed.aimAssist !== false,
         touchOpacity: typeof parsed.touchOpacity === 'number' ? parsed.touchOpacity : 0.86,
         keybinds: parsed.keybinds ?? {},
-        touchLayouts: parsed.touchLayouts ?? {},
+        touchLayouts,
       };
     } catch {
-      return { showEnemyRange: true, touchOpacity: 0.86, keybinds: {}, touchLayouts: {} };
+      return { showEnemyRange: true, aimAssist: true, touchOpacity: 0.86, keybinds: {}, touchLayouts: {} };
     }
   }
 
@@ -153,6 +159,16 @@ class SettingsStore {
   public setShowEnemyRange(show: boolean): void {
     if (this.state.showEnemyRange === show) return;
     this.state.showEnemyRange = show;
+    this.persist();
+  }
+
+  public getAimAssist(): boolean {
+    return this.state.aimAssist;
+  }
+
+  public setAimAssist(enabled: boolean): void {
+    if (this.state.aimAssist === enabled) return;
+    this.state.aimAssist = enabled;
     this.persist();
   }
 
@@ -205,7 +221,7 @@ class SettingsStore {
     // so it never overlaps the left thumb controls or clips the bottom edge
     if (controlId === 'minimap' && isCompactLandscapeViewport()) {
       return gameId === 'aether-clock'
-        ? { xPct: 0.11, yPct: 0.32, scale: 0.72 }
+        ? { xPct: 0.11, yPct: 0.3, scale: 0.72 }
         : { xPct: 0.08, yPct: 0.33, scale: 0.85 };
     }
     const def = GAME_TOUCH_DEFS[gameId].find((d) => d.id === controlId);

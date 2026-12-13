@@ -1,5 +1,12 @@
 import { drawCitadelBackdrop, type ClockGear } from '../../engine/BackgroundRenderer';
 import { Camera } from '../../engine/Camera';
+import {
+  drawTargetLockReticle,
+  isEnemyEngageable,
+  resolveAimAssist,
+  snap8Direction,
+  type AimCandidate,
+} from '../../engine/CombatUtils';
 import { GameLoop } from '../../engine/GameLoop';
 import { InputManager } from '../../engine/InputManager';
 import { ParticleSystem } from '../../engine/ParticleSystem';
@@ -7,6 +14,7 @@ import { hasLineOfSight, movePlatformerBody, segmentIntersectsRect } from '../..
 import { isMobilePlatform } from '../../engine/Platform';
 import { drawCitadelEnemy, drawSeraphina } from '../../engine/SpriteRenderer';
 import type { GameContext, GameMetadata, IGameInstance, Platform, Rect } from '../../engine/types';
+import { CITADEL_TILES, worldArt } from '../../engine/WorldArt';
 import { applyTouchLayoutToRoot, formatKeyLabel, settingsStore } from '../../storage/SettingsStore';
 
 interface Room {
@@ -15,8 +23,10 @@ interface Room {
   w: number;
   h: number;
   bg: string;
+  tint: string;
   border: string;
   name: string;
+  decor: 'nave' | 'foundry' | 'belfry' | 'crypt' | 'observatory';
 }
 
 interface SealItem {
@@ -63,16 +73,24 @@ interface EnemyOrb {
 interface Bullet {
   x: number;
   y: number;
+  startX: number;
+  startY: number;
   vx: number;
   vy: number;
   life: number;
 }
 
+const MAX_BULLET_RANGE = 440;
+const DASH_SPEED = 720;
+const DASH_DURATION = 0.18;
+const AIM_ASSIST_CONE_RAD = (22 * Math.PI) / 180;
+
 export const AETHER_CLOCK_META: GameMetadata = {
   id: 'aether-clock',
   pageUrl: './aether-clock.html',
   loadingImage: './assets/loading-aether-clock.png',
-  loadingTip: 'Tip: Fire your Flintlock downward mid-air to rocket across high ledges, and strike foes with your Rapier to siphon +1 Shell instantly.',
+  loadingTip:
+    'Tip: Fire your Flintlock downward mid-air to rocket across high ledges, hold Up + Dash to launch straight upward, and strike foes with your Rapier to siphon +1 Shell instantly.',
   title: 'Aether-Clock Citadel',
   subtitle: '120-Second Time-Loop Metroidvania',
   genre: 'Metroidvania',
@@ -81,13 +99,13 @@ export const AETHER_CLOCK_META: GameMetadata = {
   accentColor: '#fbbf24',
   secondaryColor: '#c084fc',
   description:
-    'Explore a collapsing clockwork cathedral in 120 seconds. Master flintlock recoil-jumps and rapier shell-siphoning to unlock permanent traversal Seals across loops.',
-  highlights: ['Flintlock Recoil-Jump', '4 Persistent Seals', '5 Interconnected Wings'],
+    'Explore a collapsing clockwork cathedral in 120 seconds. Master flintlock recoil-jumps, 8-directional air-dashes, and rapier shell-siphoning to unlock permanent traversal Seals across loops.',
+  highlights: ['Flintlock Recoil-Jump', '8-Way Air-Dash & Phase', '5 Interconnected Wings'],
   controls: [
     { keys: 'A D / Left-Right', action: 'Run & steer aerial momentum' },
     { keys: 'W / Space / S', action: 'Variable Jump & Drop through Brass Grates' },
     { keys: 'Left Click / Right Click', action: 'Flintlock Recoil-Shot & Rapier Shell-Siphon' },
-    { keys: 'Shift / R', action: 'Air-Dash / Phase-Shift & Manual Time Rewind' },
+    { keys: 'Shift / R', action: '8-Way Air-Dash / Phase-Shift & Manual Rewind' },
   ],
 };
 
@@ -123,8 +141,11 @@ export class AetherClockGame implements IGameInstance {
   private gateWarnCd = 0;
   private simTick = 0;
   private touchMounted = false;
-  private touchHoldLeft = false;
-  private touchHoldRight = false;
+  private touchAimWasDragged = false;
+  private touchAimHoldTime = 0;
+  private touchAimFireCd = 0;
+  private touchAimFiredOnHold = false;
+  private lockedTarget: AimCandidate | null = null;
   private binds = settingsStore.getAllKeybinds('aether-clock');
   private lastWingName = '';
   private hudEls: {
@@ -148,6 +169,8 @@ export class AetherClockGame implements IGameInstance {
     facing: 1,
     aimX: 1,
     aimY: 0,
+    dashDirX: 1,
+    dashDirY: 0,
     onGround: false,
     onWall: 0,
     coyoteTimer: 0,
@@ -205,7 +228,7 @@ export class AetherClockGame implements IGameInstance {
         </div>
       </div>
 
-      <div id="ac-wing" style="position:fixed;top:98px;left:50%;transform:translateX(-50%);font-family:'Cinzel',serif;font-size:12px;font-weight:900;letter-spacing:0.14em;color:#fde68a;background:rgba(16,14,28,0.78);border:1px solid rgba(245,158,11,0.3);padding:4px 14px;border-radius:999px;">
+      <div id="ac-wing" style="position:fixed;top:110px;left:50%;transform:translateX(-50%);font-family:'Cinzel',serif;font-size:12px;font-weight:900;letter-spacing:0.14em;color:#fde68a;background:rgba(16,14,28,0.82);border:1px solid rgba(245,158,11,0.34);padding:4px 14px;border-radius:999px;pointer-events:none;white-space:nowrap;">
         GRAND NAVE — CENTRAL SANCTUM
       </div>
 
@@ -232,6 +255,7 @@ export class AetherClockGame implements IGameInstance {
       miniCard,
     };
     this.syncControlsLegend();
+    this.syncWingBannerLayout();
     applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
     if (isMobilePlatform()) {
       this.ensureTouchControlsMounted();
@@ -245,29 +269,62 @@ export class AetherClockGame implements IGameInstance {
     }
     this.touchMounted = true;
     this.gctx.touchRoot.innerHTML = `
-      <button id="ac-t-left" data-control-id="left" class="touch-btn">◀</button>
-      <button id="ac-t-right" data-control-id="right" class="touch-btn">▶</button>
-      <button id="ac-t-drop" data-control-id="drop" class="touch-btn" style="height:44px;">DROP</button>
-      <button id="ac-t-slash" data-control-id="slash" class="touch-btn" style="border-color:#fef08a;">RAPIER</button>
-      <button id="ac-t-shoot" data-control-id="shoot" class="touch-btn" style="border-color:#f59e0b;">MUSKET</button>
-      <button id="ac-t-dash" data-control-id="dash" class="touch-btn" style="border-color:#38bdf8;">DASH</button>
-      <button id="ac-t-jump" data-control-id="jump" class="touch-btn" style="border-color:#34d399;">JUMP</button>
+      <div id="ac-t-move" data-control-id="moveStick" class="touch-stick"><span class="stick-label">8-WAY</span><div class="stick-knob"></div></div>
+      <div id="ac-t-aim" data-control-id="aimStick" class="touch-stick aim-stick"><span class="stick-label" style="color:#fde68a;">MUSKET</span><div class="stick-knob"></div></div>
+      <button id="ac-t-jump" data-control-id="jump" class="touch-btn round" style="background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">JUMP</button>
+      <button id="ac-t-dash" data-control-id="dash" class="touch-btn round" style="background:linear-gradient(135deg,#0284c7,#38bdf8);border-color:#bae6fd;">DASH</button>
+      <button id="ac-t-slash" data-control-id="slash" class="touch-btn round" style="border-color:#fef08a;">RAPIER</button>
     `;
-    const left = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-left');
-    const right = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-right');
-    const drop = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-drop');
-    const slash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-slash');
-    const shoot = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-shoot');
-    const dash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-dash');
+    const moveStick = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-move');
+    const aimStick = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-aim');
     const jump = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-jump');
+    const dash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-dash');
+    const slash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-slash');
 
-    if (left) this.input.bindHoldButton(left, (held) => { this.touchHoldLeft = held; });
-    if (right) this.input.bindHoldButton(right, (held) => { this.touchHoldRight = held; });
-    if (drop) this.input.bindTapButton(drop, () => { this.player.dropThroughTimer = 0.24; });
-    if (slash) this.input.bindTapButton(slash, () => this.triggerRapierSlash());
-    if (shoot) this.input.bindTapButton(shoot, () => this.fireFlintlock());
-    if (dash) this.input.bindTapButton(dash, () => this.triggerDashOrPhase());
+    if (moveStick) this.input.bindVirtualStick(moveStick, 'move');
+    if (aimStick) {
+      this.input.bindVirtualStick(aimStick, 'aim', () => {
+        if (!this.started || this.over || this.loop.isPaused()) {
+          this.touchAimWasDragged = false;
+          this.touchAimHoldTime = 0;
+          this.touchAimFiredOnHold = false;
+          return;
+        }
+        // Quick tap auto-aims & fires immediately; short flick-drag fires along exact dragged vector.
+        // Sustained hold-drag already fired on cadence so lifting does not waste an extra shell.
+        if (!this.touchAimFiredOnHold) {
+          this.updateAimVector(this.touchAimWasDragged);
+          this.fireFlintlock();
+        }
+        this.touchAimWasDragged = false;
+        this.touchAimHoldTime = 0;
+        this.touchAimFiredOnHold = false;
+      });
+      aimStick.addEventListener(
+        'touchstart',
+        () => {
+          if (aimStick.dataset.editing === 'true') return;
+          this.input.mouse.active = false;
+          this.touchAimWasDragged = false;
+          this.touchAimHoldTime = 0;
+          this.touchAimFiredOnHold = false;
+        },
+        { passive: true }
+      );
+      aimStick.addEventListener(
+        'touchmove',
+        () => {
+          if (aimStick.dataset.editing === 'true') return;
+          if (this.input.touch.aiming) {
+            this.touchAimWasDragged = true;
+          }
+        },
+        { passive: true }
+      );
+    }
     if (jump) this.input.bindTapButton(jump, () => this.bufferJump());
+    if (dash) this.input.bindTapButton(dash, () => this.triggerDashOrPhase());
+    if (slash) this.input.bindTapButton(slash, () => this.triggerRapierSlash());
     applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
   }
 
@@ -278,7 +335,7 @@ export class AetherClockGame implements IGameInstance {
       this.hudEls.legend.innerHTML = `
         <div><kbd>${formatKeyLabel(b.moveLeft)} ${formatKeyLabel(b.moveRight)}</kbd> Run &nbsp;|&nbsp; <kbd>${formatKeyLabel(b.jump)} / Space</kbd> Jump &nbsp;|&nbsp; <kbd>${formatKeyLabel(b.drop)}</kbd> Drop</div>
         <div><kbd>L-Click</kbd> Flintlock Recoil &nbsp;|&nbsp; <kbd>R-Click / ${formatKeyLabel(b.rapier)}</kbd> Rapier</div>
-        <div><kbd>${formatKeyLabel(b.dash)}</kbd> Dash / Phase &nbsp;|&nbsp; <kbd>${formatKeyLabel(b.rewind)}</kbd> Rewind Loop</div>
+        <div><kbd>${formatKeyLabel(b.dash)}</kbd> 8-Way Dash / Phase &nbsp;|&nbsp; <kbd>${formatKeyLabel(b.rewind)}</kbd> Rewind Loop</div>
       `;
     }
   }
@@ -294,7 +351,7 @@ export class AetherClockGame implements IGameInstance {
     });
 
     this.input.onKeyUp((k) => {
-      if ((k === this.binds.jump || k === ' ' || k === 'arrowup') && this.player.vy < -180) {
+      if ((k === this.binds.jump || k === ' ' || k === 'arrowup') && this.player.dashTimer <= 0 && this.player.vy < -180) {
         this.player.vy *= 0.55;
       }
     });
@@ -326,7 +383,7 @@ export class AetherClockGame implements IGameInstance {
       { x: -270, y: -175, w: 150, h: 18, type: 'oneway' },
       { x: 120, y: -175, w: 150, h: 18, type: 'oneway' },
 
-      // East Wing: Foundry
+      // East Wing: Foundry (covers ceiling x: 360..1468 without overlap)
       { x: 360, y: 140, w: 240, h: 36, type: 'bridge' },
       { x: 360, y: -260, w: 1108, h: 32, type: 'stone' },
       { x: 680, y: 110, w: 140, h: 20, type: 'bridge' },
@@ -336,16 +393,17 @@ export class AetherClockGame implements IGameInstance {
       { x: 600, y: 176, w: 40, h: 364, type: 'stone' },
       { x: 1140, y: 76, w: 40, h: 464, type: 'stone' },
 
-      // West Wing: Belfry
+      // West Wing: Belfry (one-way brass grate hatch at top-right connects shaft to roof Seal!)
       { x: -620, y: 140, w: 260, h: 36, type: 'bridge' },
       { x: -968, y: 140, w: 348, h: 36, type: 'stone' },
       { x: -620, y: 176, w: 40, h: 364, type: 'stone' },
-      { x: -620, y: -420, w: 36, h: 420, type: 'stone' },
+      { x: -620, y: -449, w: 36, h: 449, type: 'stone' },
       { x: -968, y: 15, w: 130, h: 16, type: 'oneway' },
       { x: -750, y: -105, w: 130, h: 16, type: 'oneway' },
       { x: -968, y: -225, w: 130, h: 16, type: 'oneway' },
       { x: -750, y: -345, w: 130, h: 16, type: 'oneway' },
-      { x: -968, y: -465, w: 384, h: 28, type: 'stone' },
+      { x: -968, y: -465, w: 260, h: 28, type: 'stone' },
+      { x: -708, y: -465, w: 124, h: 16, type: 'oneway' },
 
       // Sunken Crypt
       { x: -260, y: 270, w: 160, h: 16, type: 'oneway' },
@@ -356,7 +414,6 @@ export class AetherClockGame implements IGameInstance {
 
       // Astral Observatory Apex
       { x: -584, y: -260, w: 224, h: 32, type: 'stone' },
-      { x: 360, y: -260, w: 224, h: 32, type: 'stone' },
       { x: -320, y: -365, w: 160, h: 16, type: 'oneway' },
       { x: 160, y: -365, w: 160, h: 16, type: 'oneway' },
       { x: -160, y: -455, w: 320, h: 26, type: 'stone' },
@@ -365,18 +422,76 @@ export class AetherClockGame implements IGameInstance {
     ];
 
     const rooms: Room[] = [
-      { x: -360, y: -260, w: 720, h: 400, bg: '#131022', border: '#2e264a', name: 'GRAND NAVE' },
-      { x: 360, y: -228, w: 1108, h: 368, bg: '#1a1118', border: '#451a1a', name: 'THE FOUNDRY (EAST)' },
-      { x: -968, y: -632, w: 608, h: 772, bg: '#0f1722', border: '#1e3a4c', name: 'THE BELFRY (WEST)' },
-      { x: -580, y: 176, w: 1180, h: 364, bg: '#0d0c18', border: '#27223d', name: 'SUNKEN CRYPT (BELOW)' },
-      { x: -360, y: -632, w: 720, h: 372, bg: '#16102b', border: '#3b2866', name: 'ASTRAL OBSERVATORY (APEX)' },
+      {
+        x: -360,
+        y: -260,
+        w: 720,
+        h: 436,
+        bg: '#131022',
+        tint: 'rgba(14, 11, 30, 0.30)',
+        border: '#2e264a',
+        name: 'GRAND NAVE',
+        decor: 'nave',
+      },
+      {
+        x: 360,
+        y: -228,
+        w: 1108,
+        h: 404,
+        bg: '#1a1118',
+        tint: 'rgba(38, 12, 10, 0.36)',
+        border: '#451a1a',
+        name: 'THE FOUNDRY (EAST)',
+        decor: 'foundry',
+      },
+      {
+        x: -968,
+        y: -632,
+        w: 608,
+        h: 808,
+        bg: '#0f1722',
+        tint: 'rgba(10, 22, 36, 0.34)',
+        border: '#1e3a4c',
+        name: 'THE BELFRY (WEST)',
+        decor: 'belfry',
+      },
+      {
+        x: -580,
+        y: 176,
+        w: 1180,
+        h: 364,
+        bg: '#0d0c18',
+        tint: 'rgba(10, 8, 22, 0.54)',
+        border: '#27223d',
+        name: 'SUNKEN CRYPT (BELOW)',
+        decor: 'crypt',
+      },
+      {
+        x: -360,
+        y: -632,
+        w: 720,
+        h: 372,
+        bg: '#16102b',
+        tint: 'rgba(24, 12, 48, 0.24)',
+        border: '#3b2866',
+        name: 'ASTRAL OBSERVATORY (APEX)',
+        decor: 'observatory',
+      },
     ];
 
     const seals: SealItem[] = [];
-    if (!this.progression.seals.dash) seals.push({ id: 'dash', name: 'SEAL OF ZEPHYR (AIR-DASH)', x: 1310, y: -15, color: '#38bdf8' });
-    if (!this.progression.seals.wall) seals.push({ id: 'wall', name: 'SEAL OF IRONCLAW (WALL-CLING)', x: -820, y: -520, color: '#34d399' });
-    if (!this.progression.seals.phase) seals.push({ id: 'phase', name: 'SEAL OF ECLIPSE (PHASE-SHIFT)', x: 0, y: 485, color: '#c084fc' });
-    if (!this.progression.seals.kronos) seals.push({ id: 'kronos', name: 'APEX CHRONO-SEAL', x: 0, y: -510, color: '#fbbf24' });
+    if (!this.progression.seals.dash) {
+      seals.push({ id: 'dash', name: 'SEAL OF ZEPHYR (8-WAY DASH)', x: 1310, y: -15, color: '#38bdf8' });
+    }
+    if (!this.progression.seals.wall) {
+      seals.push({ id: 'wall', name: 'SEAL OF IRONCLAW (WALL-CLING)', x: -820, y: -520, color: '#34d399' });
+    }
+    if (!this.progression.seals.phase) {
+      seals.push({ id: 'phase', name: 'SEAL OF ECLIPSE (PHASE-SHIFT)', x: 0, y: 485, color: '#c084fc' });
+    }
+    if (!this.progression.seals.kronos) {
+      seals.push({ id: 'kronos', name: 'APEX CHRONO-SEAL', x: 0, y: -510, color: '#fbbf24' });
+    }
 
     const makeEnemy = (
       x: number,
@@ -391,7 +506,7 @@ export class AetherClockGame implements IGameInstance {
       y,
       vx,
       patrolSpeed: Math.abs(vx),
-      chaseSpeed: type === 'automaton' ? 128 : 165,
+      chaseSpeed: type === 'automaton' ? 136 : 190,
       facing: vx >= 0 ? 1 : -1,
       minX,
       maxX,
@@ -399,8 +514,8 @@ export class AetherClockGame implements IGameInstance {
       maxHp: hp,
       type,
       hitFlash: 0,
-      detectRange: type === 'automaton' ? 340 : 295,
-      attackRange: type === 'automaton' ? 185 : 74,
+      detectRange: type === 'automaton' ? 340 : 300,
+      attackRange: type === 'automaton' ? 195 : 84,
       aiState: 'PATROL',
       stateTimer: 0,
       alerted: false,
@@ -438,6 +553,11 @@ export class AetherClockGame implements IGameInstance {
     this.over = false;
     this.bullets = [];
     this.enemyOrbs = [];
+    this.lockedTarget = null;
+    this.touchAimWasDragged = false;
+    this.touchAimHoldTime = 0;
+    this.touchAimFireCd = 0;
+    this.touchAimFiredOnHold = false;
     this.fx.clear();
     this.player = {
       x: 0,
@@ -449,6 +569,8 @@ export class AetherClockGame implements IGameInstance {
       facing: 1,
       aimX: 1,
       aimY: 0,
+      dashDirX: 1,
+      dashDirY: 0,
       onGround: false,
       onWall: 0,
       coyoteTimer: 0,
@@ -528,7 +650,7 @@ export class AetherClockGame implements IGameInstance {
         <p class="game-modal-sub">${sub}</p>
         <div class="modal-grid">
           <div class="modal-grid-item"><strong style="color:#fde047;">🔫 Flintlock Recoil</strong><br/>Shoot downward mid-air to rocket across high ledges!</div>
-          <div class="modal-grid-item"><strong style="color:#38bdf8;">⚡ Foundry (East)</strong><br/>Unlocks <strong>Air-Dash</strong> across wide smelter gaps.</div>
+          <div class="modal-grid-item"><strong style="color:#38bdf8;">⚡ Foundry (East)</strong><br/>Unlocks <strong>8-Way Air-Dash</strong>—dash upward or across smelter gaps.</div>
           <div class="modal-grid-item"><strong style="color:#34d399;">🧗 Belfry (West)</strong><br/>Unlocks <strong>Wall-Cling &amp; Wall-Jump</strong> up towers.</div>
           <div class="modal-grid-item"><strong style="color:#c084fc;">👻 Crypt (Below)</strong><br/>Unlocks <strong>Phase-Shift</strong> through purple Apex gates.</div>
         </div>
@@ -555,6 +677,53 @@ export class AetherClockGame implements IGameInstance {
     this.player.jumpBuffer = 0.14;
   }
 
+  private updateAimVector(forceManualStick = false): void {
+    const p = this.player;
+    if (this.input.mouse.active && !forceManualStick) {
+      const wm = this.camera.screenToWorld(this.input.mouse.x, this.input.mouse.y, this.viewW, this.viewH);
+      const len = Math.hypot(wm.x - p.x, wm.y - p.y);
+      if (len > 1) {
+        p.aimX = (wm.x - p.x) / len;
+        p.aimY = (wm.y - p.y) / len;
+      }
+      this.lockedTarget = null;
+      return;
+    }
+
+    // Mobile / Touch aim with optional Aim Assist & soft auto-lock onto visible engageable foes
+    const tightBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 24);
+    const candidates: AimCandidate[] = [];
+    for (const e of this.world.enemies) {
+      if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, tightBounds)) continue;
+      if (!hasLineOfSight(p.x, p.y - 2, e.x, e.y - 4, this.solidWalls)) continue;
+      candidates.push({
+        x: e.x,
+        y: e.y - 4,
+        priority: e.aiState === 'WINDUP' || e.aiState === 'ATTACK' ? 1.3 : e.alerted ? 1.15 : 1.0,
+        radius: e.type === 'automaton' ? 30 : 24,
+      });
+    }
+
+    const manualActive = forceManualStick || this.input.touch.aiming;
+    const assistEnabled = settingsStore.getAimAssist();
+    const res = resolveAimAssist(
+      p.x,
+      p.y,
+      p.facing,
+      0,
+      manualActive,
+      this.input.touch.aimX,
+      this.input.touch.aimY,
+      candidates,
+      assistEnabled,
+      AIM_ASSIST_CONE_RAD
+    );
+
+    p.aimX = res.aimX;
+    p.aimY = res.aimY;
+    this.lockedTarget = assistEnabled ? res.lockedTarget : null;
+  }
+
   private fireFlintlock(): void {
     const p = this.player;
     if (p.shells <= 0) {
@@ -564,14 +733,33 @@ export class AetherClockGame implements IGameInstance {
     p.shells--;
     p.reloadTimer = 1.02;
 
-    const speed = 990;
-    this.bullets.push({
-      x: p.x + p.aimX * 22,
-      y: p.y + p.aimY * 22,
-      vx: p.aimX * speed,
-      vy: p.aimY * speed,
-      life: 0.78,
-    });
+    const muzzleX = p.x + p.aimX * 22;
+    const muzzleY = p.y + p.aimY * 22;
+
+    // Prevent muzzle spawn from clipping across thin walls or locked 22px phase-gates
+    let blockedAtMuzzle = false;
+    for (const pl of this.world.platforms) {
+      if (pl.type === 'oneway') continue;
+      if (pl.type === 'phaseGate' && p.phaseTimer > 0) continue;
+      if (segmentIntersectsRect(p.x, p.y, muzzleX, muzzleY, pl)) {
+        blockedAtMuzzle = true;
+        this.fx.spawnBurst(p.x + p.aimX * 12, p.y + p.aimY * 12, '#fbbf24', 6, 120);
+        break;
+      }
+    }
+
+    if (!blockedAtMuzzle) {
+      const speed = 990;
+      this.bullets.push({
+        x: muzzleX,
+        y: muzzleY,
+        startX: p.x,
+        startY: p.y,
+        vx: p.aimX * speed,
+        vy: p.aimY * speed,
+        life: 0.78,
+      });
+    }
 
     // Flintlock Recoil Propulsion
     const recoil = 495;
@@ -616,15 +804,42 @@ export class AetherClockGame implements IGameInstance {
     }
     if (p.dashCd > 0) return;
 
-    p.dashTimer = 0.18;
+    // Read full 8-directional input from Desktop Keyboard + Mobile 8-Way Left Joystick
+    const keyX =
+      (this.input.isDown(this.binds.moveRight) || this.input.isDown('arrowright') ? 1 : 0) -
+      (this.input.isDown(this.binds.moveLeft) || this.input.isDown('arrowleft') ? 1 : 0);
+    const keyY =
+      (this.input.isDown(this.binds.drop) || this.input.isDown('s') || this.input.isDown('arrowdown') ? 1 : 0) -
+      (this.input.isDown(this.binds.jump) || this.input.isDown('w') || this.input.isDown('arrowup') ? 1 : 0);
+
+    const rawX = keyX + this.input.touch.moveX;
+    const rawY = keyY + this.input.touch.moveY;
+    const dir = Math.hypot(rawX, rawY) >= 0.18 ? snap8Direction(rawX, rawY) : { x: p.facing, y: 0 };
+
+    p.dashTimer = DASH_DURATION;
     p.dashCd = 0.85;
-    p.invuln = 0.26;
-    if (this.progression.seals.phase) p.phaseTimer = 0.3;
-    p.vx = p.facing * 750;
-    p.vy = 0;
+    p.invuln = Math.max(p.invuln, 0.26);
+    p.jumpBuffer = 0;
+    if (this.progression.seals.phase) p.phaseTimer = 0.32;
+    if (dir.x !== 0) p.facing = dir.x > 0 ? 1 : -1;
+    if (dir.y < 0) {
+      p.onGround = false;
+      p.coyoteTimer = 0;
+    }
+    if (dir.y > 0.3) {
+      p.dropThroughTimer = Math.max(p.dropThroughTimer, 0.22);
+    }
+
+    p.dashDirX = dir.x;
+    p.dashDirY = dir.y;
+    p.vx = dir.x * DASH_SPEED;
+    p.vy = dir.y * DASH_SPEED;
 
     const col = this.progression.seals.phase ? '#c084fc' : '#38bdf8';
-    this.fx.spawnBurst(p.x, p.y, col, 16, 210);
+    const trailAngle = Math.atan2(-dir.y, -dir.x);
+    this.camera.addShake(4);
+    this.fx.spawnDirectionalSparks(p.x, p.y, trailAngle, 0.65, col, 16, 260);
+    this.fx.spawnBurst(p.x, p.y, col, 10, 145);
   }
 
   private triggerLoopCollapse(reason: 'TIME' | 'HP'): void {
@@ -656,6 +871,7 @@ export class AetherClockGame implements IGameInstance {
     }
 
     const p = this.player;
+    const wasDashing = p.dashTimer > 0;
     p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
     p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
     p.dashCd = Math.max(0, p.dashCd - dt);
@@ -666,6 +882,12 @@ export class AetherClockGame implements IGameInstance {
     p.slashCd = Math.max(0, p.slashCd - dt);
     p.invuln = Math.max(0, p.invuln - dt);
     this.gateWarnCd = Math.max(0, this.gateWarnCd - dt);
+    this.touchAimFireCd = Math.max(0, this.touchAimFireCd - dt);
+
+    // Celeste-style smooth vertical momentum damp when an upward/diagonal dash finishes
+    if (wasDashing && p.dashTimer <= 0 && p.vy < -280) {
+      p.vy *= 0.62;
+    }
 
     if (p.shells < p.maxShells) {
       p.reloadTimer -= dt;
@@ -676,33 +898,59 @@ export class AetherClockGame implements IGameInstance {
     }
 
     this.simTick++;
-    const moveDir =
-      (this.input.isDown(this.binds.moveRight) || this.input.isDown('arrowright') || this.touchHoldRight ? 1 : 0) -
-      (this.input.isDown(this.binds.moveLeft) || this.input.isDown('arrowleft') || this.touchHoldLeft ? 1 : 0);
-    if (moveDir !== 0 && p.dashTimer <= 0) p.facing = moveDir;
+    const keyMoveX =
+      (this.input.isDown(this.binds.moveRight) || this.input.isDown('arrowright') ? 1 : 0) -
+      (this.input.isDown(this.binds.moveLeft) || this.input.isDown('arrowleft') ? 1 : 0);
+    const stickMoveX = Math.abs(this.input.touch.moveX) > 0.16 ? this.input.touch.moveX : 0;
+    const moveDir = Math.max(-1, Math.min(1, keyMoveX + stickMoveX));
+    if (Math.abs(moveDir) > 0.16 && p.dashTimer <= 0) {
+      p.facing = moveDir > 0 ? 1 : -1;
+    }
+
+    // Mobile left joystick downward tilt triggers drop-through brass grates
+    if (this.input.touch.moveY > 0.55) {
+      p.dropThroughTimer = Math.max(p.dropThroughTimer, 0.2);
+    }
 
     if (p.dashTimer <= 0) {
       const accel = p.onGround ? 18 : 10;
       p.vx += (moveDir * 315 - p.vx) * Math.min(1, dt * accel);
 
       let gravity = 1380;
-      if (!p.onGround && p.onWall !== 0 && this.progression.seals.wall && p.vy > 0 && moveDir === p.onWall) {
+      if (
+        !p.onGround &&
+        p.onWall !== 0 &&
+        this.progression.seals.wall &&
+        p.vy > 0 &&
+        Math.sign(moveDir) === p.onWall &&
+        Math.abs(moveDir) > 0.25
+      ) {
         gravity = 240;
         if (Math.random() < 0.32) this.fx.spawnBurst(p.x + p.onWall * 12, p.y, '#34d399', 1, 35);
       }
       p.vy = Math.min(820, p.vy + gravity * dt);
     } else {
-      this.fx.spawnBurst(p.x, p.y, p.phaseTimer > 0 ? '#c084fc' : '#38bdf8', 1, 55);
+      const col = p.phaseTimer > 0 ? '#c084fc' : '#38bdf8';
+      this.fx.spawnDirectionalSparks(
+        p.x - p.dashDirX * 8,
+        p.y - p.dashDirY * 8,
+        Math.atan2(-p.dashDirY, -p.dashDirX),
+        0.55,
+        col,
+        2,
+        115
+      );
     }
 
     if (p.jumpBuffer > 0) {
-      if (p.coyoteTimer > 0) {
-        p.vy = -545;
+      if (p.coyoteTimer > 0 && p.dashTimer <= 0) {
+        p.vy = -555;
         p.onGround = false;
         p.coyoteTimer = 0;
         p.jumpBuffer = 0;
         this.fx.spawnBurst(p.x, p.y + p.h / 2, '#cbd5e1', 7, 115);
       } else if (p.onWall !== 0 && this.progression.seals.wall) {
+        p.dashTimer = 0;
         p.vy = -525;
         p.vx = -p.onWall * 385;
         p.facing = -p.onWall;
@@ -720,30 +968,32 @@ export class AetherClockGame implements IGameInstance {
       this.fx.spawnText(p.x, p.y - 36, 'LOCKED: NEED CRYPT PHASE-SEAL', '#c084fc');
     }
 
-    // Molten Foundry Pit Check
+    // Molten Foundry Pit Recovery
     if (p.x > 640 && p.x < 1140 && p.y > 495) {
       p.x = 460;
       p.y = 95;
       p.vx = 0;
       p.vy = 0;
+      p.dashTimer = 0;
+      p.phaseTimer = 0;
+      p.jumpBuffer = 0;
       this.damagePlayer(18);
       this.fx.spawnText(p.x, p.y - 36, 'SCORCHED BY SMELTER PIT!', '#f97316');
     }
 
-    // Aim Vector
-    if (this.input.mouse.active) {
-      const wm = this.camera.screenToWorld(this.input.mouse.x, this.input.mouse.y, this.viewW, this.viewH);
-      const len = Math.hypot(wm.x - p.x, wm.y - p.y);
-      if (len > 1) {
-        p.aimX = (wm.x - p.x) / len;
-        p.aimY = (wm.y - p.y) / len;
+    // Resolve Desktop Manual Aim OR Mobile Aim-Assist + Right Stick Cadence Fire
+    this.updateAimVector(false);
+    if (this.input.touch.aiming) {
+      this.touchAimWasDragged = true;
+      this.touchAimHoldTime += dt;
+      if (this.touchAimHoldTime >= 0.22 && this.touchAimFireCd <= 0 && p.shells > 0) {
+        this.fireFlintlock();
+        this.touchAimFiredOnHold = true;
+        this.touchAimFireCd = 0.34;
       }
-    } else {
-      p.aimX = p.facing;
-      p.aimY = 0;
     }
 
-    // 2.5D Platformer Look-Ahead from Design Bible (bias up when grounded, look down when falling)
+    // 2.5D Platformer Look-Ahead (bias up when grounded, look down when falling)
     const verticalBias = p.vy > 260 ? 55 : -25;
     this.camera.follow(p.x, p.y + verticalBias, p.aimX, 0, 56, dt, 8.0);
     this.updateWingBanner();
@@ -786,7 +1036,7 @@ export class AetherClockGame implements IGameInstance {
       const dist = Math.sqrt(distSq);
       const dirToPlayer = dx >= 0 ? 1 : -1;
 
-      // Stagger Line-of-Sight raycasts across frames (15Hz per enemy — never all on one tick!)
+      // Stagger Line-of-Sight raycasts across frames (15Hz per enemy)
       const inFacingCone = dirToPlayer === e.facing || dist < 120 || e.alerted;
       if (dist <= e.detectRange && inFacingCone) {
         if ((this.simTick + i) % 4 === 0) {
@@ -830,15 +1080,14 @@ export class AetherClockGame implements IGameInstance {
         const canStrike =
           seesPlayer &&
           dist <= e.attackRange &&
-          Math.abs(dy) < (e.type === 'automaton' ? 120 : 62);
+          Math.abs(dy) < (e.type === 'automaton' ? 128 : 66);
 
         if (canStrike) {
           e.aiState = 'WINDUP';
-          e.stateTimer = e.type === 'automaton' ? 0.48 : 0.36;
+          e.stateTimer = e.type === 'automaton' ? 0.46 : 0.34;
           e.dealtHit = false;
           e.vx = 0;
         } else if (Math.abs(dx) > 18) {
-          // Follow player smoothly along the enemy's platform ledge
           const nextX = e.x + dirToPlayer * e.chaseSpeed * dt;
           if (nextX >= e.minX && nextX <= e.maxX) {
             e.x = nextX;
@@ -855,49 +1104,77 @@ export class AetherClockGame implements IGameInstance {
           e.dealtHit = false;
 
           if (e.type === 'sentinel') {
-            // Clockwork Sentinel Lunging Halberd Cleave
-            const lungeX = Math.max(e.minX, Math.min(e.maxX, e.x + e.facing * 24));
+            // Clockwork Sentinel Lunging Halberd Cleave (snappier reach & burst)
+            const lungeX = Math.max(e.minX, Math.min(e.maxX, e.x + e.facing * 30));
             e.x = lungeX;
             this.fx.spawnDirectionalSparks(
-              e.x + e.facing * 24,
+              e.x + e.facing * 26,
               e.y - 2,
               e.facing > 0 ? 0 : Math.PI,
               1.1,
               '#fb7185',
-              10,
-              190
+              12,
+              210
             );
           } else {
-            // Foundry Automaton Molten Furnace Slam + Ember Orb
-            this.camera.addShake(6);
-            this.fx.spawnRing(e.x + e.facing * 18, e.y + 12, 72, '#f97316', 0.32, 4);
-            this.fx.spawnBurst(e.x + e.facing * 18, e.y + 6, '#fb923c', 14, 190);
+            // Foundry Automaton Molten Furnace Slam + Ember Orb(s)
+            const enraged = e.hp < e.maxHp * 0.5;
+            this.camera.addShake(enraged ? 8 : 6);
+            this.fx.spawnRing(e.x + e.facing * 18, e.y + 12, enraged ? 82 : 72, '#f97316', 0.32, 4);
+            this.fx.spawnBurst(e.x + e.facing * 18, e.y + 6, '#fb923c', enraged ? 18 : 14, 200);
             const aimLen = Math.max(1, dist);
-            this.enemyOrbs.push({
-              x: e.x + e.facing * 18,
-              y: e.y - 4,
-              vx: (dx / aimLen) * 330,
-              vy: (dy / aimLen) * 330 - 35,
-              r: 7,
-              dmg: 16,
-              life: 1.9,
-            });
+            const nx = dx / aimLen;
+            const ny = dy / aimLen;
+            const orbX = e.x + e.facing * 18;
+            const orbY = e.y - 4;
+
+            if (enraged) {
+              // Below 50% HP: 2-orb high/low arc volley!
+              this.enemyOrbs.push({
+                x: orbX,
+                y: orbY - 4,
+                vx: nx * 385,
+                vy: ny * 385 - 115,
+                r: 7.5,
+                dmg: 26,
+                life: 2.0,
+              });
+              this.enemyOrbs.push({
+                x: orbX,
+                y: orbY + 4,
+                vx: nx * 395,
+                vy: ny * 395 + 18,
+                r: 7.5,
+                dmg: 26,
+                life: 1.9,
+              });
+            } else {
+              this.enemyOrbs.push({
+                x: orbX,
+                y: orbY,
+                vx: nx * 385,
+                vy: ny * 385 - 35,
+                r: 7.5,
+                dmg: 26,
+                life: 1.9,
+              });
+            }
           }
         }
       } else if (e.aiState === 'ATTACK') {
         if (!e.dealtHit && p.invuln <= 0 && p.dashTimer <= 0) {
-          const strikeX = e.x + e.facing * (e.type === 'automaton' ? 22 : 34);
-          const strikeRadius = e.type === 'automaton' ? 66 : 56;
+          const strikeX = e.x + e.facing * (e.type === 'automaton' ? 22 : 38);
+          const strikeRadius = e.type === 'automaton' ? 68 : 60;
           if (Math.hypot(p.x - strikeX, p.y - e.y) < strikeRadius) {
             e.dealtHit = true;
-            this.damagePlayer(e.type === 'automaton' ? 22 : 18);
-            p.vx = e.facing * 340;
-            p.vy = -250;
+            this.damagePlayer(e.type === 'automaton' ? 36 : 30);
+            p.vx = e.facing * 355;
+            p.vy = -255;
           }
         }
         if (e.stateTimer <= 0) {
           e.aiState = 'COOLDOWN';
-          e.stateTimer = e.type === 'automaton' ? 0.85 : 0.58;
+          e.stateTimer = e.type === 'automaton' ? (e.hp < e.maxHp * 0.5 ? 0.72 : 0.8) : 0.44;
         }
       } else if (e.aiState === 'COOLDOWN') {
         if (e.stateTimer <= 0) {
@@ -908,9 +1185,9 @@ export class AetherClockGame implements IGameInstance {
 
       // Direct body contact knockback
       if (Math.abs(p.x - e.x) < 26 && Math.abs(p.y - e.y) < 32 && p.invuln <= 0 && p.dashTimer <= 0) {
-        this.damagePlayer(14);
-        p.vx = Math.sign(p.x - e.x || 1) * 300;
-        p.vy = -240;
+        this.damagePlayer(e.type === 'automaton' ? 24 : 22);
+        p.vx = Math.sign(p.x - e.x || 1) * 310;
+        p.vy = -245;
       }
     }
 
@@ -941,28 +1218,47 @@ export class AetherClockGame implements IGameInstance {
       if (remove) this.enemyOrbs.splice(i, 1);
     }
 
-    // Bullets
+    // Flintlock Bullets — Swept Wall Collision, Range Clamp & Anti-Snipe Engagement Check
+    const tightBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 24);
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
+      const prevX = b.x;
+      const prevY = b.y;
       b.life -= dt;
       b.x += b.vx * dt;
       b.y += b.vy * dt;
 
-      let remove = b.life <= 0;
-      for (const pl of this.world.platforms) {
-        if (pl.type === 'oneway') continue;
-        if (pl.type === 'phaseGate' && p.phaseTimer > 0) continue;
-        if (b.x > pl.x && b.x < pl.x + pl.w && b.y > pl.y && b.y < pl.y + pl.h) {
-          remove = true;
-          this.fx.spawnBurst(b.x, b.y, '#fbbf24', 6, 120);
-          break;
+      const traveled = Math.hypot(b.x - b.startX, b.y - b.startY);
+      const outOfView =
+        b.x < tightBounds.minX ||
+        b.x > tightBounds.maxX ||
+        b.y < tightBounds.minY ||
+        b.y > tightBounds.maxY;
+
+      let remove = b.life <= 0 || traveled > MAX_BULLET_RANGE || outOfView;
+      if (!remove) {
+        for (const pl of this.world.platforms) {
+          if (pl.type === 'oneway') continue;
+          if (pl.type === 'phaseGate' && p.phaseTimer > 0) continue;
+          if (segmentIntersectsRect(prevX, prevY, b.x, b.y, pl)) {
+            remove = true;
+            this.fx.spawnBurst(b.x, b.y, pl.type === 'phaseGate' ? '#c084fc' : '#fbbf24', 7, 130);
+            break;
+          }
         }
       }
       if (!remove) {
         for (let j = this.world.enemies.length - 1; j >= 0; j--) {
           const e = this.world.enemies[j];
-          if (Math.abs(b.x - e.x) < 24 && Math.abs(b.y - e.y) < 28) {
-            this.damageEnemy(e, j, 45);
+          const enemyRect: Rect = { x: e.x - 24, y: e.y - 28, w: 48, h: 56 };
+          if (segmentIntersectsRect(prevX, prevY, b.x, b.y, enemyRect)) {
+            if (isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, tightBounds)) {
+              this.damageEnemy(e, j, 45);
+            } else {
+              this.fx.spawnBurst(b.x, b.y, '#94a3b8', 8, 130);
+              this.fx.spawnRing(e.x, e.y, 34, '#94a3b8', 0.22, 2);
+              this.fx.spawnText(b.x, b.y - 18, 'OUT OF RANGE', '#94a3b8', 0.85);
+            }
             remove = true;
             break;
           }
@@ -994,7 +1290,7 @@ export class AetherClockGame implements IGameInstance {
 
   private damagePlayer(dmg: number): void {
     this.player.hp = Math.max(0, this.player.hp - dmg);
-    this.player.invuln = 0.85;
+    this.player.invuln = 0.62;
     this.camera.addShake(11);
     this.fx.spawnBurst(this.player.x, this.player.y, '#ef4444', 14, 180);
     if (this.player.hp <= 0) this.triggerLoopCollapse('HP');
@@ -1003,19 +1299,238 @@ export class AetherClockGame implements IGameInstance {
   private updateWingBanner(): void {
     if (!this.hudEls.wing) return;
     const { x, y } = this.player;
-    const next =
-      y < -300
-        ? 'ASTRAL OBSERVATORY — APEX SANCTUM'
-        : y > 220
-        ? 'SUNKEN CRYPT — DEPTHS'
-        : x > 420
-        ? 'THE FOUNDRY — EAST WING'
-        : x < -420
-        ? 'THE BELFRY — WEST TOWER'
-        : 'GRAND NAVE — CENTRAL SANCTUM';
+    let next: string;
+    if (y > 176 && x >= -580 && x <= 600) {
+      next = 'SUNKEN CRYPT — DEPTHS';
+    } else if (x > 360) {
+      next = 'THE FOUNDRY — EAST WING';
+    } else if (x < -584 || (x < -360 && y >= -260)) {
+      next = 'THE BELFRY — WEST TOWER';
+    } else if (y < -260) {
+      next = 'ASTRAL OBSERVATORY — APEX SANCTUM';
+    } else {
+      next = 'GRAND NAVE — CENTRAL SANCTUM';
+    }
     if (next !== this.lastWingName) {
       this.lastWingName = next;
       this.hudEls.wing.textContent = next;
+    }
+  }
+
+  private syncWingBannerLayout(): void {
+    const wing = this.hudEls.wing;
+    if (!wing) return;
+    const objPanel = this.gctx.hudRoot.querySelector<HTMLElement>('.objective-panel');
+    const objBottom = objPanel ? objPanel.getBoundingClientRect().bottom : 0;
+    const compact = this.viewH <= 520;
+    const minTop = compact ? 104 : 110;
+    const topPx = objBottom > 40 ? Math.max(minTop, Math.round(objBottom + (compact ? 6 : 10))) : minTop;
+    wing.style.top = `${topPx}px`;
+    wing.style.fontSize = compact ? '10.5px' : '12px';
+    wing.style.padding = compact ? '3px 11px' : '4px 14px';
+  }
+
+  private renderRoomDecor(ctx: CanvasRenderingContext2D, rm: Room, nowSec: number): void {
+    const interiorPat = worldArt.getPattern(
+      ctx,
+      'citadel',
+      CITADEL_TILES.INTERIOR_BRICK[0],
+      CITADEL_TILES.INTERIOR_BRICK[1],
+      1
+    );
+
+    // Translucent wing atmospheric glaze lets the 3-layer scaling gothic cathedral parallax
+    // (stained-glass rose windows, spires, rotating clockwork gears, columns) shine through cleanly!
+    ctx.fillStyle = rm.tint;
+    ctx.fillRect(rm.x, rm.y, rm.w, rm.h);
+
+    // Underground Sunken Crypt keeps subtle recessed brick texture across the back wall
+    if (rm.decor === 'crypt' && interiorPat) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = interiorPat;
+      ctx.fillRect(rm.x, rm.y, rm.w, rm.h);
+      ctx.restore();
+    }
+
+    // Recessed brick upper architrave frieze + narrow vertical gothic pilasters between 128px open parallax bays
+    if (interiorPat) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = interiorPat;
+      ctx.globalAlpha = 0.72;
+      ctx.fillRect(rm.x, rm.y, rm.w, 28);
+      for (let px = rm.x + 144; px < rm.x + rm.w - 32; px += 160) {
+        ctx.fillRect(px, rm.y + 28, 32, rm.h - 28);
+      }
+      ctx.restore();
+    } else {
+      ctx.fillStyle = 'rgba(16, 13, 28, 0.55)';
+      ctx.fillRect(rm.x, rm.y, rm.w, 28);
+    }
+
+    // Subtle cornice shadow separating architrave from open gothic bays
+    ctx.fillStyle = 'rgba(8, 6, 16, 0.45)';
+    ctx.fillRect(rm.x, rm.y + 28, rm.w, 3);
+
+    // Ribbed Gothic Vault Arches framing the open parallax bays + grounded Pilaster Props
+    let bayIdx = 0;
+    for (let ax = rm.x + 80; ax < rm.x + rm.w - 60; ax += 160, bayIdx++) {
+      // Open gothic vault arch ribs
+      ctx.strokeStyle = 'rgba(186, 178, 224, 0.13)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(ax - 64, rm.y + rm.h);
+      ctx.lineTo(ax - 64, rm.y + 94);
+      ctx.arc(ax, rm.y + 94, 64, Math.PI, 0);
+      ctx.lineTo(ax + 64, rm.y + rm.h);
+      ctx.stroke();
+
+      // Grounded architectural props mounted on the 32px stone pilaster at px = ax + 64
+      const pilasterX = ax + 64;
+      if (pilasterX + 32 <= rm.x + rm.w - 8) {
+        // Pilaster capital at arch springing
+        worldArt.drawTile(
+          ctx,
+          'citadel',
+          CITADEL_TILES.PILLAR_TRIM[0],
+          CITADEL_TILES.PILLAR_TRIM[1],
+          pilasterX,
+          rm.y + 78,
+          32,
+          32
+        );
+
+        // Crimson & gold wall banners on alternating pilasters
+        if ((rm.decor === 'nave' || rm.decor === 'belfry' || rm.decor === 'foundry' || rm.decor === 'observatory') && bayIdx % 2 === 0) {
+          worldArt.drawTile(
+            ctx,
+            'citadel',
+            CITADEL_TILES.WALL_BANNER[0],
+            CITADEL_TILES.WALL_BANNER[1],
+            pilasterX,
+            rm.y + 112,
+            32,
+            38
+          );
+        }
+
+        // Animated wall torch sconces mounted on pilasters (multi-tier for tall towers like The Belfry)
+        const torchYs =
+          rm.h > 480
+            ? [rm.y + 158, Math.round(rm.y + rm.h * 0.52), rm.y + rm.h - 148]
+            : [Math.min(rm.y + rm.h - 74, rm.y + 158)];
+        for (let ti = 0; ti < torchYs.length; ti++) {
+          const torchY = torchYs[ti];
+          if (torchY <= rm.y + 68 || torchY >= rm.y + rm.h - 38) continue;
+          const seed = bayIdx + ti * 3;
+          const flicker = Math.sin(nowSec * 11 + seed * 2.1) * 3;
+          const torchTile =
+            Math.floor(nowSec * 6.5 + seed) % 2 === 0 ? CITADEL_TILES.TORCH_A : CITADEL_TILES.TORCH_B;
+          ctx.fillStyle = rm.decor === 'crypt' ? 'rgba(192, 132, 252, 0.14)' : 'rgba(251, 146, 60, 0.16)';
+          ctx.beginPath();
+          ctx.arc(pilasterX + 16, torchY + 8, 28 + flicker, 0, Math.PI * 2);
+          ctx.fill();
+          worldArt.drawTile(ctx, 'citadel', torchTile[0], torchTile[1], pilasterX, torchY, 32, 32);
+        }
+      }
+
+      // Stained-glass lancet alcoves in Sunken Crypt bays (adds gothic glow underground without hiding parallax above)
+      if (rm.decor === 'crypt' && bayIdx % 2 === 0) {
+        ctx.save();
+        ctx.globalAlpha = 0.58;
+        worldArt.drawTile(
+          ctx,
+          'citadel',
+          CITADEL_TILES.STAINED_GLASS[0],
+          CITADEL_TILES.STAINED_GLASS[1],
+          ax - 24,
+          rm.y + 44,
+          48,
+          48
+        );
+        ctx.restore();
+      }
+    }
+
+    ctx.font = '900 16px Cinzel, serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(253, 230, 138, 0.22)';
+    ctx.fillText(rm.name, rm.x + rm.w / 2, rm.y + 20);
+  }
+
+  private renderSmelterPit(ctx: CanvasRenderingContext2D, bounds: { minX: number; maxX: number; minY: number; maxY: number }, nowSec: number): void {
+    const pitX = 640;
+    const pitY = 176;
+    const pitW = 500;
+    const pitH = 364;
+    if (pitX + pitW < bounds.minX || pitX > bounds.maxX || pitY + pitH < bounds.minY || pitY > bounds.maxY) {
+      return;
+    }
+
+    // Translucent ember furnace depth veil + recessed stonework
+    ctx.fillStyle = 'rgba(34, 10, 8, 0.52)';
+    ctx.fillRect(pitX, pitY, pitW, pitH);
+    const brickPat = worldArt.getPattern(
+      ctx,
+      'citadel',
+      CITADEL_TILES.INTERIOR_BRICK[0],
+      CITADEL_TILES.INTERIOR_BRICK[1],
+      1
+    );
+    if (brickPat) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.globalAlpha = 0.3;
+      ctx.fillStyle = brickPat;
+      ctx.fillRect(pitX, pitY, pitW, pitH);
+      // Continue the Foundry gothic stone pilasters down into the molten smelter pit (seamless at y=176)
+      ctx.globalAlpha = 0.66;
+      for (const px of [664, 824, 984]) {
+        ctx.fillRect(px, pitY, 32, pitH - 32);
+      }
+      ctx.restore();
+    }
+
+    // Rising molten heat shimmer gradient (zero shadowBlur)
+    const heatGrad = ctx.createLinearGradient(0, 415, 0, 540);
+    heatGrad.addColorStop(0, 'rgba(234, 88, 12, 0)');
+    heatGrad.addColorStop(0.65, 'rgba(234, 88, 12, 0.36)');
+    heatGrad.addColorStop(1, 'rgba(251, 146, 60, 0.82)');
+    ctx.fillStyle = heatGrad;
+    ctx.fillRect(pitX, 415, pitW, 125);
+
+    // Animated pixel-art bubbling molten lava tiles along pit floor
+    const lavaY = 508;
+    const tileStep = 32;
+    let colIdx = 0;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pitX, lavaY, pitW, 32);
+    ctx.clip();
+    let drewTile = false;
+    for (let lx = pitX; lx < pitX + pitW; lx += tileStep, colIdx++) {
+      const frame = Math.floor(nowSec * 4.2 + colIdx * 0.7) % 2 === 0 ? CITADEL_TILES.LAVA_A : CITADEL_TILES.LAVA_B;
+      if (worldArt.drawTile(ctx, 'citadel', frame[0], frame[1], lx, lavaY, tileStep, 32)) {
+        drewTile = true;
+      }
+    }
+    if (!drewTile) {
+      ctx.fillStyle = '#ea580c';
+      ctx.fillRect(pitX, lavaY, pitW, 32);
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(pitX, lavaY, pitW, 5);
+    }
+    ctx.restore();
+
+    // Subtle rising smelter embers
+    for (let e = 0; e < 7; e++) {
+      const phase = (nowSec * (0.45 + (e % 3) * 0.12) + e * 0.37) % 1;
+      const ex = pitX + 35 + ((e * 73) % (pitW - 70)) + Math.sin(nowSec * 3 + e) * 12;
+      const ey = 506 - phase * 110;
+      ctx.fillStyle = `rgba(253, 224, 71, ${(1 - phase) * 0.75})`;
+      ctx.fillRect(Math.round(ex), Math.round(ey), 3, 3);
     }
   }
 
@@ -1028,42 +1543,18 @@ export class AetherClockGame implements IGameInstance {
 
     const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160);
 
-    // 1. Gothic Wing Chambers & Arches (frustum culled)
+    // 1. Gothic Wing Chambers, Recessed Brick Walls, Stained Glass, Banners & Torches
     for (const rm of this.world.rooms) {
       if (rm.x + rm.w < bounds.minX || rm.x > bounds.maxX || rm.y + rm.h < bounds.minY || rm.y > bounds.maxY) {
         continue;
       }
-      ctx.fillStyle = rm.bg;
-      ctx.fillRect(rm.x, rm.y, rm.w, rm.h);
-      ctx.strokeStyle = rm.border;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(rm.x, rm.y, rm.w, rm.h);
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
-      ctx.lineWidth = 3;
-      for (let ax = rm.x + 80; ax < rm.x + rm.w - 60; ax += 160) {
-        ctx.beginPath();
-        ctx.moveTo(ax - 55, rm.y + rm.h);
-        ctx.lineTo(ax - 55, rm.y + 95);
-        ctx.arc(ax, rm.y + 95, 55, Math.PI, 0);
-        ctx.lineTo(ax + 55, rm.y + rm.h);
-        ctx.stroke();
-      }
-
-      ctx.font = '900 18px Cinzel, serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(253, 230, 138, 0.14)';
-      ctx.fillText(rm.name, rm.x + rm.w / 2, rm.y + 42);
+      this.renderRoomDecor(ctx, rm, nowSec);
     }
 
-    // Molten Smelter Pit Glow
-    const lavaGrad = ctx.createLinearGradient(0, 470, 0, 540);
-    lavaGrad.addColorStop(0, 'rgba(234, 88, 12, 0)');
-    lavaGrad.addColorStop(1, 'rgba(234, 88, 12, 0.72)');
-    ctx.fillStyle = lavaGrad;
-    ctx.fillRect(640, 460, 500, 80);
+    // 2. Animated Molten Foundry Smelter Pit
+    this.renderSmelterPit(ctx, bounds, nowSec);
 
-    // 2. Diegetic Signposts
+    // 3. Diegetic Signposts
     ctx.font = '800 11px Inter, sans-serif';
     ctx.textAlign = 'center';
     for (const sp of this.world.signposts) {
@@ -1071,44 +1562,109 @@ export class AetherClockGame implements IGameInstance {
       ctx.fillText(sp.text, sp.x, sp.y);
     }
 
-    // 3. Platforms & Phase Gates (frustum culled)
+    // 4. Pixel-Art Stone Walls, Foundry Bridges, Brass Grates & Violet Phase-Gates
     for (const pl of this.world.platforms) {
       if (pl.x + pl.w < bounds.minX || pl.x > bounds.maxX || pl.y + pl.h < bounds.minY || pl.y > bounds.maxY) {
         continue;
       }
       if (pl.type === 'stone') {
-        ctx.fillStyle = '#1e1b2e';
-        ctx.strokeStyle = '#475569';
-        ctx.lineWidth = 2;
-        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+        const isCeiling = pl.y <= -680;
+        const drew = worldArt.drawTiledWall(
+          ctx,
+          'citadel',
+          pl.x,
+          pl.y,
+          pl.w,
+          pl.h,
+          CITADEL_TILES.STONE_BODY,
+          isCeiling ? undefined : CITADEL_TILES.STONE_CAP,
+          32
+        );
+        if (!drew) {
+          ctx.fillStyle = '#1e1b2e';
+          ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(pl.x, pl.y, pl.w, 6);
+        }
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.lineWidth = 1.5;
         ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(pl.x, pl.y, pl.w, 6);
       } else if (pl.type === 'bridge') {
-        ctx.fillStyle = '#292524';
-        ctx.strokeStyle = '#d97706';
-        ctx.lineWidth = 2;
-        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+        const drew = worldArt.drawTiledWall(
+          ctx,
+          'citadel',
+          pl.x,
+          pl.y,
+          pl.w,
+          pl.h,
+          CITADEL_TILES.FOUNDRY_BODY,
+          CITADEL_TILES.FOUNDRY_CAP,
+          32
+        );
+        if (!drew) {
+          ctx.fillStyle = '#292524';
+          ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+        }
+        ctx.strokeStyle = 'rgba(217, 119, 6, 0.72)';
+        ctx.lineWidth = 1.5;
         ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
       } else if (pl.type === 'oneway') {
-        ctx.fillStyle = 'rgba(217, 119, 6, 0.3)';
-        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([8, 5]);
-        ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
-        ctx.setLineDash([]);
+        // BRASS_GRATE artwork occupies the top 22px of the 32x32 tile (bars + lower studs),
+        // so rendering at native 1:1 32px scale clipped to max(pl.h, 22) keeps razor-sharp lattice detail.
+        const grateVisualH = Math.max(pl.h, 22);
+        const drew = worldArt.drawTiledWall(
+          ctx,
+          'citadel',
+          pl.x,
+          pl.y,
+          pl.w,
+          grateVisualH,
+          CITADEL_TILES.BRASS_GRATE,
+          undefined,
+          32
+        );
+        if (!drew) {
+          ctx.fillStyle = 'rgba(217, 119, 6, 0.3)';
+          ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(pl.x, pl.y, pl.w, 2);
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.moveTo(pl.x, pl.y + pl.h);
+          ctx.lineTo(pl.x + pl.w, pl.y + pl.h);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
       } else if (pl.type === 'phaseGate') {
         const phasing = this.player.phaseTimer > 0;
-        ctx.fillStyle = phasing ? 'rgba(192,132,252,0.14)' : 'rgba(168,85,247,0.58)';
-        ctx.strokeStyle = '#e879f9';
+        const pulse = 0.88 + Math.sin(nowSec * 6) * 0.12;
+        ctx.save();
+        ctx.globalAlpha = phasing ? 0.26 : pulse;
+        const drew = worldArt.drawTiledWall(
+          ctx,
+          'citadel',
+          pl.x,
+          pl.y,
+          pl.w,
+          pl.h,
+          CITADEL_TILES.PHASE_GATE,
+          undefined,
+          22
+        );
+        if (!drew) {
+          ctx.fillStyle = phasing ? 'rgba(192,132,252,0.18)' : 'rgba(168,85,247,0.62)';
+          ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+        }
+        ctx.strokeStyle = phasing ? 'rgba(232, 121, 249, 0.35)' : '#e879f9';
         ctx.lineWidth = 2;
-        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
         ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
+        ctx.restore();
       }
     }
 
-    // 4. Elemental Seals (zero-blur glow halo)
+    // 5. Elemental Seals (zero-blur glow halo)
     for (const s of this.world.seals) {
       const bob = Math.sin(nowSec * 3.5) * 6;
       ctx.save();
@@ -1134,7 +1690,7 @@ export class AetherClockGame implements IGameInstance {
       ctx.fillText(s.name, s.x, s.y - 26 + bob);
     }
 
-    // 5. Enemies (frustum culled)
+    // 6. Enemies (frustum culled)
     for (const e of this.world.enemies) {
       const pad = e.detectRange + 40;
       if (e.x + pad < bounds.minX || e.x - pad > bounds.maxX || e.y + pad < bounds.minY || e.y - pad > bounds.maxY) {
@@ -1143,7 +1699,19 @@ export class AetherClockGame implements IGameInstance {
       drawCitadelEnemy(ctx, e, nowSec);
     }
 
-    // 6. Hero: Seraphina
+    // 7. Mobile Aim-Assist Target Lock Reticle (zero-blur)
+    if (this.lockedTarget && !this.input.mouse.active && settingsStore.getAimAssist()) {
+      drawTargetLockReticle(
+        ctx,
+        this.lockedTarget.x,
+        this.lockedTarget.y,
+        this.lockedTarget.radius ?? 26,
+        '#fbbf24',
+        nowSec
+      );
+    }
+
+    // 8. Hero: Seraphina
     drawSeraphina(
       ctx,
       this.player.x,
@@ -1157,7 +1725,7 @@ export class AetherClockGame implements IGameInstance {
       this.player
     );
 
-    // 7. Musket Slugs & Automaton Molten Ember Orbs (zero-blur halos)
+    // 9. Musket Slugs & Automaton Molten Ember Orbs (zero-blur halos)
     for (const b of this.bullets) {
       ctx.fillStyle = 'rgba(245, 158, 11, 0.32)';
       ctx.beginPath();
@@ -1247,6 +1815,7 @@ export class AetherClockGame implements IGameInstance {
 
   public refreshSettings(): void {
     this.syncControlsLegend();
+    this.syncWingBannerLayout();
     applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
@@ -1254,6 +1823,7 @@ export class AetherClockGame implements IGameInstance {
   public resize(viewW: number, viewH: number): void {
     this.viewW = viewW;
     this.viewH = viewH;
+    this.syncWingBannerLayout();
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
 

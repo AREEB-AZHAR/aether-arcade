@@ -1,21 +1,66 @@
 import { drawArchipelagoBackdrop, type StarMote } from '../../engine/BackgroundRenderer';
 import { Camera } from '../../engine/Camera';
+import {
+  drawTargetLockReticle,
+  isEnemyEngageable,
+  resolveAimAssist,
+  type AimCandidate,
+  type VisibleBounds,
+} from '../../engine/CombatUtils';
 import { GameLoop } from '../../engine/GameLoop';
 import { InputManager } from '../../engine/InputManager';
 import { ParticleSystem } from '../../engine/ParticleSystem';
-import { distToSegment, resolveCircleObstacles } from '../../engine/Physics';
+import { clamp, distToSegment, resolveCircleObstacles } from '../../engine/Physics';
 import { isMobilePlatform } from '../../engine/Platform';
 import { drawRuneslingerEnemy, drawVaelen } from '../../engine/SpriteRenderer';
 import type { Circle, GameContext, GameMetadata, IGameInstance } from '../../engine/types';
+import { RUNESLINGER_TILES, worldArt, type TileCoord } from '../../engine/WorldArt';
 import { applyTouchLayoutToRoot, formatKeyLabel, settingsStore } from '../../storage/SettingsStore';
 
 type ElementKey = 'FIRE' | 'FROST' | 'ARC' | 'STONE';
 
-const ELEMENTS: Record<ElementKey, { name: string; color: string; glow: string; strongVs: ElementKey }> = {
-  FIRE: { name: 'FIRE', color: '#f97316', glow: '#fdba74', strongVs: 'FROST' },
-  FROST: { name: 'FROST', color: '#38bdf8', glow: '#bae6fd', strongVs: 'FIRE' },
-  ARC: { name: 'ARC', color: '#d946ef', glow: '#f5d0fe', strongVs: 'STONE' },
-  STONE: { name: 'STONE', color: '#a8a29e', glow: '#e7e5e4', strongVs: 'ARC' },
+const MAX_PLAYER_PROJ_DIST = 460;
+const MAX_PLAYER_PROJ_DIST_SQ = MAX_PLAYER_PROJ_DIST * MAX_PLAYER_PROJ_DIST;
+const AIM_ASSIST_CONE_RAD = (22 * Math.PI) / 180;
+const BOSS_WINDUP_SEC = 0.35;
+const BOSS_ELEMENTS: readonly ElementKey[] = ['FIRE', 'FROST', 'STONE'];
+
+const ELEMENTS: Record<
+  ElementKey,
+  { name: string; color: string; glow: string; ringAlpha: string; strongVs: ElementKey; obeliskTile: TileCoord }
+> = {
+  FIRE: {
+    name: 'FIRE',
+    color: '#f97316',
+    glow: '#fdba74',
+    ringAlpha: 'rgba(249, 115, 22, 0.38)',
+    strongVs: 'FROST',
+    obeliskTile: RUNESLINGER_TILES.OBELISK_FIRE,
+  },
+  FROST: {
+    name: 'FROST',
+    color: '#38bdf8',
+    glow: '#bae6fd',
+    ringAlpha: 'rgba(56, 189, 248, 0.38)',
+    strongVs: 'FIRE',
+    obeliskTile: RUNESLINGER_TILES.OBELISK_FROST,
+  },
+  ARC: {
+    name: 'ARC',
+    color: '#d946ef',
+    glow: '#f5d0fe',
+    ringAlpha: 'rgba(217, 70, 239, 0.38)',
+    strongVs: 'STONE',
+    obeliskTile: RUNESLINGER_TILES.OBELISK_ARCANE,
+  },
+  STONE: {
+    name: 'STONE',
+    color: '#a8a29e',
+    glow: '#e7e5e4',
+    ringAlpha: 'rgba(168, 162, 158, 0.38)',
+    strongVs: 'ARC',
+    obeliskTile: RUNESLINGER_TILES.OBELISK_STONE,
+  },
 };
 
 const RUNE_CATALOG = {
@@ -37,6 +82,13 @@ const RUNE_CATALOG = {
   ],
 };
 
+interface IslandProp {
+  x: number;
+  y: number;
+  tile: TileCoord;
+  size: number;
+}
+
 interface Island {
   id: number;
   role: 'SPAWN' | 'SHRINE' | 'ARENA' | 'BOSS';
@@ -46,8 +98,10 @@ interface Island {
   ry: number;
   poly: Array<{ x: number; y: number }>;
   element: ElementKey;
+  floorTile: TileCoord;
   cleared: boolean;
   obelisks: Circle[];
+  props: IslandProp[];
 }
 
 interface Bridge {
@@ -57,6 +111,8 @@ interface Bridge {
   y1: number;
   x2: number;
   y2: number;
+  angle: number;
+  length: number;
   width: number;
   active: boolean;
   isBossBridge?: boolean;
@@ -75,6 +131,8 @@ interface Enemy {
   speed: number;
   facing: number;
   attackCd: number;
+  windupActive: boolean;
+  windupAngle: number;
   patternStep: number;
   phaseTimer: number;
   chillTimer: number;
@@ -85,6 +143,8 @@ interface Enemy {
 
 interface Projectile {
   fromPlayer: boolean;
+  startX: number;
+  startY: number;
   x: number;
   y: number;
   vx: number;
@@ -97,6 +157,10 @@ interface Projectile {
   bounces: number;
   life: number;
   isChild?: boolean;
+}
+
+interface PooledAimCandidate extends AimCandidate {
+  enemy: Enemy | null;
 }
 
 export const RUNESLINGER_META: GameMetadata = {
@@ -133,6 +197,7 @@ export class RuneslingerGame implements IGameInstance {
 
   private equipped = { core: 0, form: 0, catalyst: 0 };
   private world!: { islands: Island[]; bridges: Bridge[] };
+  private worldBounds: VisibleBounds = { minX: -1200, maxX: 1400, minY: -1350, maxY: 1200 };
   private cachedObelisks: Circle[] = [];
   private stars: StarMote[] = [];
   private enemies: Enemy[] = [];
@@ -142,6 +207,24 @@ export class RuneslingerGame implements IGameInstance {
   private started = false;
   private runElapsed = 0;
   private touchMounted = false;
+  private touchAimStickHeld = false;
+  private touchTapCastTimer = 0;
+  private outOfRangeTextCd = 0;
+  private bossBridgeUnlockFlash = 0;
+  private lockedEnemy: Enemy | null = null;
+  private extraCleanups: Array<() => void> = [];
+  private engageBounds: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private renderBounds: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private scratchCircle: Circle = { x: 0, y: 0, r: 0 };
+  private vaelenDrawOpts = { invuln: 0, dashing: false, moveSpeed: 0 };
+  private aimCandidatePool: PooledAimCandidate[] = Array.from({ length: 48 }, () => ({
+    x: 0,
+    y: 0,
+    priority: 1,
+    radius: 16,
+    enemy: null,
+  }));
+  private aimCandidates: PooledAimCandidate[] = [];
   private binds = settingsStore.getAllKeybinds('runeslinger');
   private hudEls: {
     hp: HTMLElement | null;
@@ -290,14 +373,44 @@ export class RuneslingerGame implements IGameInstance {
     this.touchMounted = true;
     this.gctx.touchRoot.innerHTML = `
       <div id="rs-touch-move" data-control-id="moveStick" class="touch-stick"><div class="stick-knob"></div></div>
-      <div id="rs-touch-aim" data-control-id="aimStick" class="touch-stick"><div class="stick-knob"></div></div>
+      <div id="rs-touch-aim" data-control-id="aimStick" class="touch-stick aim-stick"><div class="stick-knob"></div></div>
       <button id="rs-touch-dash" data-control-id="dash" class="touch-btn round" style="background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">DASH</button>
     `;
     const moveStick = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-move');
     const aimStick = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-aim');
     const dashBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-dash');
     if (moveStick) this.input.bindVirtualStick(moveStick, 'move');
-    if (aimStick) this.input.bindVirtualStick(aimStick, 'aim');
+    if (aimStick) {
+      this.input.bindVirtualStick(aimStick, 'aim');
+      let aimTouchId: number | null = null;
+      const onAimStart = (e: Event) => {
+        if (aimStick.dataset.editing === 'true') return;
+        const te = e as TouchEvent;
+        const t = te.changedTouches[0];
+        if (t) aimTouchId = t.identifier;
+        this.touchAimStickHeld = true;
+        this.touchTapCastTimer = 0.16;
+        this.input.mouse.active = false;
+      };
+      const onAimEnd = (e: Event) => {
+        const te = e as TouchEvent;
+        for (let i = 0; i < te.changedTouches.length; i++) {
+          if (te.changedTouches[i].identifier === aimTouchId) {
+            aimTouchId = null;
+            this.touchAimStickHeld = false;
+            break;
+          }
+        }
+      };
+      aimStick.addEventListener('touchstart', onAimStart, { passive: true });
+      aimStick.addEventListener('touchend', onAimEnd, { passive: true });
+      aimStick.addEventListener('touchcancel', onAimEnd, { passive: true });
+      this.extraCleanups.push(() => {
+        aimStick.removeEventListener('touchstart', onAimStart);
+        aimStick.removeEventListener('touchend', onAimEnd);
+        aimStick.removeEventListener('touchcancel', onAimEnd);
+      });
+    }
     if (dashBtn) this.input.bindTapButton(dashBtn, () => this.triggerDash());
     applyTouchLayoutToRoot(this.gctx.touchRoot, 'runeslinger', this.gctx.hudRoot);
   }
@@ -324,6 +437,18 @@ export class RuneslingerGame implements IGameInstance {
       if (k === this.binds.coreSwap) this.cycleRune('core');
       if (k === this.binds.formSwap) this.cycleRune('form');
       if (k === this.binds.catalystSwap) this.cycleRune('catalyst');
+    });
+
+    // Quick tap-to-cast on open playfield canvas for touch/mobile players
+    const onCanvasTouchStart = () => {
+      if (!this.started || this.over || this.loop.isPaused()) return;
+      if (!isMobilePlatform() && !this.touchMounted) return;
+      this.input.mouse.active = false;
+      this.touchTapCastTimer = 0.16;
+    };
+    this.gctx.canvas.addEventListener('touchstart', onCanvasTouchStart, { passive: true });
+    this.extraCleanups.push(() => {
+      this.gctx.canvas.removeEventListener('touchstart', onCanvasTouchStart);
     });
   }
 
@@ -366,6 +491,55 @@ export class RuneslingerGame implements IGameInstance {
     modal.querySelector('#rs-back-menu')?.addEventListener('click', () => this.gctx.onExitToMenu());
   }
 
+  private pickIslandFloorTile(role: Island['role'], element: ElementKey): TileCoord {
+    if (role === 'BOSS') return RUNESLINGER_TILES.SANCTUM_STONE;
+    if (role === 'SPAWN') return RUNESLINGER_TILES.STARLIGHT_FLAGSTONE;
+    if (element === 'FIRE') return RUNESLINGER_TILES.VOLCANIC_STONE;
+    if (element === 'FROST') return RUNESLINGER_TILES.FROST_STONE;
+    if (element === 'STONE') return RUNESLINGER_TILES.ISLAND_STONE;
+    return RUNESLINGER_TILES.ASTRAL_FLOOR;
+  }
+
+  private buildIslandProps(
+    ix: number,
+    iy: number,
+    rx: number,
+    ry: number,
+    role: Island['role'],
+    obelisks: Circle[],
+    seed: number
+  ): IslandProp[] {
+    const props: IslandProp[] = [];
+    const count = role === 'BOSS' ? 6 : role === 'SHRINE' ? 4 : 3;
+    const candidates: TileCoord[] = [
+      RUNESLINGER_TILES.CRYSTAL_A,
+      RUNESLINGER_TILES.CRYSTAL_B,
+      RUNESLINGER_TILES.BROKEN_COLUMN,
+    ];
+    for (let k = 0; k < count; k++) {
+      const a = (k / count) * Math.PI * 2 + seed * 0.85 + 0.35;
+      const px = ix + Math.cos(a) * rx * 0.72;
+      const py = iy + Math.sin(a) * ry * 0.72;
+      let tooClose = false;
+      for (let o = 0; o < obelisks.length; o++) {
+        const ob = obelisks[o];
+        if (Math.hypot(px - ob.x, py - ob.y) < ob.r + 34) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+      const tile = candidates[(k + seed) % candidates.length];
+      props.push({
+        x: px,
+        y: py,
+        tile,
+        size: tile === RUNESLINGER_TILES.BROKEN_COLUMN ? 34 : 30,
+      });
+    }
+    return props;
+  }
+
   private seedWorld(): void {
     const islands: Island[] = [];
     const bridges: Bridge[] = [];
@@ -373,10 +547,16 @@ export class RuneslingerGame implements IGameInstance {
     const makePoly = (cx: number, cy: number, rx: number, ry: number, pts: number, seed: number) =>
       Array.from({ length: pts }, (_, p) => {
         const a = (p / pts) * Math.PI * 2;
-        const j = 0.89 + Math.sin(p * 3.7 + seed) * 0.1;
+        const j = 0.93 + Math.sin(p * 3.7 + seed) * 0.06;
         return { x: cx + Math.cos(a) * rx * j, y: cy + Math.sin(a) * ry * j };
       });
 
+    const spawnObelisks: Circle[] = [
+      { x: -110, y: -80, r: 24 },
+      { x: 110, y: -80, r: 24 },
+      { x: -110, y: 80, r: 24 },
+      { x: 110, y: 80, r: 24 },
+    ];
     islands.push({
       id: 0,
       role: 'SPAWN',
@@ -386,13 +566,10 @@ export class RuneslingerGame implements IGameInstance {
       ry: 210,
       poly: makePoly(0, 0, 250, 210, 18, 0),
       element: 'ARC',
+      floorTile: this.pickIslandFloorTile('SPAWN', 'ARC'),
       cleared: true,
-      obelisks: [
-        { x: -110, y: -80, r: 24 },
-        { x: 110, y: -80, r: 24 },
-        { x: -110, y: 80, r: 24 },
-        { x: 110, y: 80, r: 24 },
-      ],
+      obelisks: spawnObelisks,
+      props: this.buildIslandProps(0, 0, 250, 210, 'SPAWN', spawnObelisks, 0),
     });
 
     const ringCount = 6;
@@ -431,11 +608,24 @@ export class RuneslingerGame implements IGameInstance {
         ry,
         poly: makePoly(ix, iy, rx, ry, 18, i + 1),
         element,
+        floorTile: this.pickIslandFloorTile(role, element),
         cleared: false,
         obelisks,
+        props: this.buildIslandProps(ix, iy, rx, ry, role, obelisks, i + 1),
       });
 
-      bridges.push({ from: 0, to: i + 1, x1: 0, y1: 0, x2: 0, y2: 0, width: 94, active: true });
+      bridges.push({
+        from: 0,
+        to: i + 1,
+        x1: 0,
+        y1: 0,
+        x2: 0,
+        y2: 0,
+        angle: 0,
+        length: 0,
+        width: 94,
+        active: true,
+      });
       bridges.push({
         from: i + 1,
         to: ((i + 1) % ringCount) + 1,
@@ -443,6 +633,8 @@ export class RuneslingerGame implements IGameInstance {
         y1: 0,
         x2: 0,
         y2: 0,
+        angle: 0,
+        length: 0,
         width: 94,
         active: true,
       });
@@ -451,6 +643,12 @@ export class RuneslingerGame implements IGameInstance {
     const bossAngle = -Math.PI / 4;
     const bx = Math.cos(bossAngle) * 1360;
     const by = Math.sin(bossAngle) * 1360;
+    const bossObelisks: Circle[] = [
+      { x: bx - 140, y: by - 110, r: 28 },
+      { x: bx + 140, y: by - 110, r: 28 },
+      { x: bx - 140, y: by + 110, r: 28 },
+      { x: bx + 140, y: by + 110, r: 28 },
+    ];
     islands.push({
       id: 7,
       role: 'BOSS',
@@ -460,13 +658,10 @@ export class RuneslingerGame implements IGameInstance {
       ry: 290,
       poly: makePoly(bx, by, 340, 290, 22, 9),
       element: 'ARC',
+      floorTile: this.pickIslandFloorTile('BOSS', 'ARC'),
       cleared: false,
-      obelisks: [
-        { x: bx - 140, y: by - 110, r: 28 },
-        { x: bx + 140, y: by - 110, r: 28 },
-        { x: bx - 140, y: by + 110, r: 28 },
-        { x: bx + 140, y: by + 110, r: 28 },
-      ],
+      obelisks: bossObelisks,
+      props: this.buildIslandProps(bx, by, 340, 290, 'BOSS', bossObelisks, 9),
     });
     bridges.push({
       from: 6,
@@ -475,6 +670,8 @@ export class RuneslingerGame implements IGameInstance {
       y1: 0,
       x2: 0,
       y2: 0,
+      angle: 0,
+      length: 0,
       width: 96,
       active: false,
       isBossBridge: true,
@@ -485,7 +682,25 @@ export class RuneslingerGame implements IGameInstance {
       b.y1 = islands[b.from].y;
       b.x2 = islands[b.to].x;
       b.y2 = islands[b.to].y;
+      b.angle = Math.atan2(b.y2 - b.y1, b.x2 - b.x1);
+      b.length = Math.hypot(b.x2 - b.x1, b.y2 - b.y1);
     }
+
+    // Compute exact archipelago bounds for smooth camera clamping
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const isl of islands) {
+      if (isl.x - isl.rx < minX) minX = isl.x - isl.rx;
+      if (isl.x + isl.rx > maxX) maxX = isl.x + isl.rx;
+      if (isl.y - isl.ry < minY) minY = isl.y - isl.ry;
+      if (isl.y + isl.ry > maxY) maxY = isl.y + isl.ry;
+    }
+    this.worldBounds.minX = minX - 80;
+    this.worldBounds.maxX = maxX + 80;
+    this.worldBounds.minY = minY - 80;
+    this.worldBounds.maxY = maxY + 80;
 
     this.world = { islands, bridges };
     this.cachedObelisks = islands.flatMap((isl) => isl.obelisks);
@@ -515,9 +730,11 @@ export class RuneslingerGame implements IGameInstance {
           hp: 260,
           maxHp: 260,
           element: isl.element,
-          speed: 95,
+          speed: 98,
           facing: 0,
-          attackCd: 1.4,
+          attackCd: 1.22,
+          windupActive: false,
+          windupAngle: 0,
           patternStep: 0,
           phaseTimer: 0,
           chillTimer: 0,
@@ -537,9 +754,11 @@ export class RuneslingerGame implements IGameInstance {
             hp: 85,
             maxHp: 85,
             element: isl.element,
-            speed: 145,
+            speed: 148,
             facing: a,
-            attackCd: 1.8,
+            attackCd: 1.35,
+            windupActive: false,
+            windupAngle: a,
             patternStep: 0,
             phaseTimer: 0,
             chillTimer: 0,
@@ -561,9 +780,11 @@ export class RuneslingerGame implements IGameInstance {
             hp: k === 0 ? 105 : 55,
             maxHp: k === 0 ? 105 : 55,
             element: isl.element,
-            speed: k === 0 ? 105 : 185,
+            speed: k === 0 ? 108 : 190,
             facing: a,
-            attackCd: 1.6,
+            attackCd: 1.35,
+            windupActive: false,
+            windupAngle: a,
             patternStep: 0,
             phaseTimer: 0,
             chillTimer: 0,
@@ -583,9 +804,11 @@ export class RuneslingerGame implements IGameInstance {
           hp: 650,
           maxHp: 650,
           element: 'FIRE',
-          speed: 115,
+          speed: 118,
           facing: 0,
-          attackCd: 1.2,
+          attackCd: 0.96,
+          windupActive: false,
+          windupAngle: 0,
           patternStep: 0,
           phaseTimer: 6.5,
           chillTimer: 0,
@@ -618,6 +841,11 @@ export class RuneslingerGame implements IGameInstance {
     this.shrinesDestroyed = 0;
     this.over = false;
     this.runElapsed = 0;
+    this.outOfRangeTextCd = 0;
+    this.bossBridgeUnlockFlash = 0;
+    this.touchTapCastTimer = 0;
+    this.touchAimStickHeld = false;
+    this.lockedEnemy = null;
     this.camera.snapTo(0, 0);
     this.loop.resetEffects();
     this.updateWandHud();
@@ -679,9 +907,15 @@ export class RuneslingerGame implements IGameInstance {
         obj.textContent = 'NE Bridge Open: Slay Arch-Runesmith!';
         obj.style.color = '#fb7185';
       }
-    } else if (obj) {
-      obj.textContent = `Shatter Outer Shrines (${this.shrinesDestroyed}/3)`;
-      obj.style.color = '#fbbf24';
+    } else {
+      if (bossPip) {
+        bossPip.style.borderColor = '#64748b';
+        bossPip.style.boxShadow = 'none';
+      }
+      if (obj) {
+        obj.textContent = `Shatter Outer Shrines (${this.shrinesDestroyed}/3)`;
+        obj.style.color = '#fbbf24';
+      }
     }
   }
 
@@ -695,7 +929,7 @@ export class RuneslingerGame implements IGameInstance {
     this.player.vx = dx * 770;
     this.player.vy = dy * 770;
     this.player.dashTime = 0.16;
-    this.player.invuln = 0.28;
+    this.player.invuln = Math.max(this.player.invuln, 0.28);
     this.player.dashCd = 1.12;
     this.fx.spawnBurst(this.player.x, this.player.y, '#34d399', 14, 180);
   }
@@ -719,10 +953,14 @@ export class RuneslingerGame implements IGameInstance {
       } else if (form.id === 'nova') {
         angle = baseA + (i * Math.PI * 2) / form.count;
       }
+      const sx = p.x + Math.cos(angle) * 22;
+      const sy = p.y + Math.sin(angle) * 22;
       this.projectiles.push({
         fromPlayer: true,
-        x: p.x + Math.cos(angle) * 22,
-        y: p.y + Math.sin(angle) * 22,
+        startX: sx,
+        startY: sy,
+        x: sx,
+        y: sy,
         vx: Math.cos(angle) * core.speed,
         vy: Math.sin(angle) * core.speed,
         speed: core.speed,
@@ -737,21 +975,85 @@ export class RuneslingerGame implements IGameInstance {
   }
 
   private isWalkable(x: number, y: number): boolean {
-    for (const isl of this.world.islands) {
-      const dx = (x - isl.x) / (isl.rx * 0.92);
-      const dy = (y - isl.y) / (isl.ry * 0.92);
+    const islands = this.world.islands;
+    for (let i = 0; i < islands.length; i++) {
+      const isl = islands[i];
+      const dx = (x - isl.x) / (isl.rx * 0.91);
+      const dy = (y - isl.y) / (isl.ry * 0.91);
       if (dx * dx + dy * dy <= 1) return true;
     }
-    for (const b of this.world.bridges) {
+    const bridges = this.world.bridges;
+    for (let i = 0; i < bridges.length; i++) {
+      const b = bridges[i];
       if (!b.active) continue;
       if (distToSegment(x, y, b.x1, b.y1, b.x2, b.y2) <= b.width * 0.5) return true;
     }
     return false;
   }
 
+  /**
+   * Moves an entity cleanly across islands and diagonal bridges without snagging on
+   * angled bridge edges (tests full diagonal vector first, then axis slides, then bridge tangent).
+   */
+  private moveWalkable(ent: { x: number; y: number }, dx: number, dy: number, zeroBlockedVel?: { vx: number; vy: number }): void {
+    const nx = ent.x + dx;
+    const ny = ent.y + dy;
+    if (this.isWalkable(nx, ny)) {
+      ent.x = nx;
+      ent.y = ny;
+      return;
+    }
+
+    let movedX = false;
+    let movedY = false;
+    if (this.isWalkable(nx, ent.y)) {
+      ent.x = nx;
+      movedX = true;
+    }
+    if (this.isWalkable(ent.x, ny)) {
+      ent.y = ny;
+      movedY = true;
+    }
+
+    if (!movedX && !movedY) {
+      // Slide cleanly along active diagonal bridge tangents if pressed into a bridge railing
+      const bridges = this.world.bridges;
+      for (let i = 0; i < bridges.length; i++) {
+        const b = bridges[i];
+        if (!b.active || b.length <= 1) continue;
+        if (distToSegment(ent.x, ent.y, b.x1, b.y1, b.x2, b.y2) <= b.width * 0.55) {
+          const tx = (b.x2 - b.x1) / b.length;
+          const ty = (b.y2 - b.y1) / b.length;
+          const proj = dx * tx + dy * ty;
+          const sx = ent.x + tx * proj;
+          const sy = ent.y + ty * proj;
+          if (this.isWalkable(sx, sy)) {
+            ent.x = sx;
+            ent.y = sy;
+            return;
+          }
+        }
+      }
+    }
+
+    if (zeroBlockedVel) {
+      if (!movedX) zeroBlockedVel.vx = 0;
+      if (!movedY) zeroBlockedVel.vy = 0;
+    }
+  }
+
+  private getEnemyContactDamage(type: Enemy['type']): number {
+    if (type === 'BOSS') return 30;
+    if (type === 'WARDEN') return 28;
+    return 22;
+  }
+
   private step(dt: number, rawDt: number): void {
     if (!this.started || this.over) return;
     this.runElapsed += rawDt;
+    this.outOfRangeTextCd = Math.max(0, this.outOfRangeTextCd - rawDt);
+    this.bossBridgeUnlockFlash = Math.max(0, this.bossBridgeUnlockFlash - rawDt);
+    this.touchTapCastTimer = Math.max(0, this.touchTapCastTimer - rawDt);
 
     const slowActive = this.loop.isSlowMoActive();
     if (slowActive !== this.lastSlowMoVisible) {
@@ -774,32 +1076,97 @@ export class RuneslingerGame implements IGameInstance {
       this.fx.spawnBurst(p.x, p.y, '#34d399', 1, 45);
     }
 
-    const nx = p.x + p.vx * rawDt;
-    const ny = p.y + p.vy * rawDt;
-    if (this.isWalkable(nx, p.y)) p.x = nx;
-    else p.vx = 0;
-    if (this.isWalkable(p.x, ny)) p.y = ny;
-    else p.vy = 0;
+    const prevPx = p.x;
+    const prevPy = p.y;
+    this.moveWalkable(p, p.vx * rawDt, p.vy * rawDt, p);
 
     const obelisks = this.cachedObelisks;
-    resolveCircleObstacles(p, obelisks);
+    if (resolveCircleObstacles(p, obelisks) && !this.isWalkable(p.x, p.y)) {
+      p.x = prevPx;
+      p.y = prevPy;
+    }
 
-    if (this.input.touch.aiming) {
-      p.aimX = this.input.touch.aimX;
-      p.aimY = this.input.touch.aimY;
-    } else if (this.input.mouse.active) {
-      const worldM = this.camera.screenToWorld(this.input.mouse.x, this.input.mouse.y, this.viewW, this.viewH);
-      const len = Math.hypot(worldM.x - p.x, worldM.y - p.y);
-      if (len > 1) {
-        p.aimX = (worldM.x - p.x) / len;
-        p.aimY = (worldM.y - p.y) / len;
+    // Update camera and clamp within archipelago bounds
+    this.camera.follow(p.x, p.y, p.aimX, p.aimY, 64, rawDt, 8.0);
+    this.camera.x = clamp(this.camera.x, this.worldBounds.minX, this.worldBounds.maxX);
+    this.camera.y = clamp(this.camera.y, this.worldBounds.minY, this.worldBounds.maxY);
+
+    // Snapshot tight visible camera bounds (24px margin) for anti-sniping & mobile aim-assist
+    const rawEngage = this.camera.getVisibleBounds(this.viewW, this.viewH, 24);
+    this.engageBounds.minX = rawEngage.minX;
+    this.engageBounds.maxX = rawEngage.maxX;
+    this.engageBounds.minY = rawEngage.minY;
+    this.engageBounds.maxY = rawEngage.maxY;
+
+    // Resolve Aim: desktop mouse stays 100% pure manual cursor aim; mobile uses Aim Assist + soft auto-lock
+    const usingTouchInput =
+      isMobilePlatform() ||
+      this.input.touch.aiming ||
+      this.touchAimStickHeld ||
+      (this.touchMounted && !this.input.mouse.active);
+
+    if (usingTouchInput) {
+      const assistEnabled = settingsStore.getAimAssist();
+      this.aimCandidates.length = 0;
+      if (assistEnabled) {
+        let count = 0;
+        for (let i = 0; i < this.enemies.length; i++) {
+          const e = this.enemies[i];
+          if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, this.engageBounds)) {
+            continue;
+          }
+          let slot: PooledAimCandidate;
+          if (count < this.aimCandidatePool.length) {
+            slot = this.aimCandidatePool[count];
+          } else {
+            slot = { x: 0, y: 0, priority: 1, radius: 16, enemy: null };
+            this.aimCandidatePool.push(slot);
+          }
+          slot.x = e.x;
+          slot.y = e.y;
+          slot.radius = e.radius;
+          slot.priority = e.type === 'BOSS' ? 1.25 : e.type === 'WARDEN' ? 1.15 : 1.0;
+          slot.enemy = e;
+          this.aimCandidates.push(slot);
+          count++;
+        }
+      }
+
+      const aimRes = resolveAimAssist(
+        p.x,
+        p.y,
+        p.aimX,
+        p.aimY,
+        this.input.touch.aiming,
+        this.input.touch.aimX,
+        this.input.touch.aimY,
+        this.aimCandidates,
+        assistEnabled,
+        AIM_ASSIST_CONE_RAD
+      );
+      p.aimX = aimRes.aimX;
+      p.aimY = aimRes.aimY;
+      this.lockedEnemy = aimRes.lockedTarget ? (aimRes.lockedTarget as PooledAimCandidate).enemy : null;
+    } else {
+      this.lockedEnemy = null;
+      if (this.input.mouse.active) {
+        const camScale = this.camera.computeScale(this.viewW, this.viewH);
+        const worldMx = (this.input.mouse.x - this.viewW / 2) / camScale + this.camera.x;
+        const worldMy = (this.input.mouse.y - this.viewH / 2) / camScale + this.camera.y;
+        const len = Math.hypot(worldMx - p.x, worldMy - p.y);
+        if (len > 1) {
+          p.aimX = (worldMx - p.x) / len;
+          p.aimY = (worldMy - p.y) / len;
+        }
       }
     }
 
-    this.camera.follow(p.x, p.y, p.aimX, p.aimY, 64, rawDt, 8.0);
-
-    if ((this.input.mouse.leftDown || this.input.touch.aiming) && p.fireCd <= 0) {
+    const wantsCast = usingTouchInput
+      ? this.input.touch.aiming || this.touchAimStickHeld || this.touchTapCastTimer > 0
+      : this.input.mouse.leftDown;
+    if (wantsCast && p.fireCd <= 0) {
       this.castPlayerSpell();
+      this.touchTapCastTimer = 0;
     }
 
     // Enemies (Squared-distance sleep culling so far-off islands run 0 AI/physics!)
@@ -808,7 +1175,7 @@ export class RuneslingerGame implements IGameInstance {
       const dx = p.x - e.x;
       const dy = p.y - e.y;
       const distSq = dx * dx + dy * dy;
-      const sleepRadius = e.detectRange * 1.45;
+      const sleepRadius = Math.max(e.detectRange * 1.45, 460);
       if (!e.alerted && distSq > sleepRadius * sleepRadius) {
         continue;
       }
@@ -818,44 +1185,83 @@ export class RuneslingerGame implements IGameInstance {
       const speedMult = e.chillTimer > 0 ? 0.55 : 1;
 
       const dist = Math.sqrt(distSq);
-
       const inRange = dist <= e.detectRange;
+      const leashRange = Math.max(e.detectRange * 1.4, 420);
       if (inRange && !e.alerted) {
         e.alerted = true;
+        e.attackCd = Math.max(e.attackCd, 0.52);
+        e.windupActive = false;
         this.fx.spawnText(e.x, e.y - e.radius - 24, '!', '#fde047', 1.15);
-      } else if (!inRange && e.alerted && dist > e.detectRange * 1.2) {
+      } else if (!inRange && e.alerted && dist > leashRange) {
         e.alerted = false;
+        e.windupActive = false;
       }
 
       if (e.alerted) {
-        e.facing = Math.atan2(dy, dx);
-        const stopDist = e.type === 'WARDEN' || e.type === 'BOSS' ? 190 : 38;
+        const aimToPlayer = Math.atan2(dy, dx);
+        e.facing = aimToPlayer;
+        const isMajor = e.type === 'WARDEN' || e.type === 'BOSS';
+        const stopDist = isMajor ? 190 : 38;
+        const moveScale = isMajor && e.windupActive ? 0.35 : 1;
         if (dist > stopDist && dist > 1) {
-          const ex = e.x + (dx / dist) * e.speed * speedMult * dt;
-          const ey = e.y + (dy / dist) * e.speed * speedMult * dt;
-          if (this.isWalkable(ex, e.y)) e.x = ex;
-          if (this.isWalkable(e.x, ey)) e.y = ey;
+          const prevEx = e.x;
+          const prevEy = e.y;
+          const stepX = (dx / dist) * e.speed * speedMult * moveScale * dt;
+          const stepY = (dy / dist) * e.speed * speedMult * moveScale * dt;
+          this.moveWalkable(e, stepX, stepY);
+
+          this.scratchCircle.x = e.x;
+          this.scratchCircle.y = e.y;
+          this.scratchCircle.r = e.radius;
+          if (resolveCircleObstacles(this.scratchCircle, obelisks)) {
+            if (this.isWalkable(this.scratchCircle.x, this.scratchCircle.y)) {
+              e.x = this.scratchCircle.x;
+              e.y = this.scratchCircle.y;
+            } else {
+              e.x = prevEx;
+              e.y = prevEy;
+            }
+          }
+        } else {
+          this.scratchCircle.x = e.x;
+          this.scratchCircle.y = e.y;
+          this.scratchCircle.r = e.radius;
+          if (resolveCircleObstacles(this.scratchCircle, obelisks) && this.isWalkable(this.scratchCircle.x, this.scratchCircle.y)) {
+            e.x = this.scratchCircle.x;
+            e.y = this.scratchCircle.y;
+          }
         }
-        const circle = { x: e.x, y: e.y, r: e.radius };
-        resolveCircleObstacles(circle, obelisks);
-        e.x = circle.x;
-        e.y = circle.y;
 
         if (dist < p.r + e.radius && p.invuln <= 0) {
-          this.damagePlayer(14);
+          this.damagePlayer(this.getEnemyContactDamage(e.type));
         }
 
-        e.attackCd -= dt * speedMult;
-        if (e.attackCd <= 0 && dist <= e.detectRange * 1.1) {
-          this.fireEnemyPattern(e, Math.atan2(dy, dx));
+        const fireRange = Math.max(e.detectRange * 1.18, 360);
+        if (dist <= fireRange) {
+          e.attackCd -= dt * speedMult;
+          if (isMajor && e.attackCd > 0 && e.attackCd <= BOSS_WINDUP_SEC) {
+            const windupProg = 1 - e.attackCd / BOSS_WINDUP_SEC;
+            if (!e.windupActive || windupProg < 0.65) {
+              e.windupAngle = aimToPlayer;
+            }
+            e.windupActive = true;
+          }
+          if (e.attackCd <= 0) {
+            const fireAngle = isMajor && e.windupActive ? e.windupAngle : aimToPlayer;
+            e.windupActive = false;
+            this.fireEnemyPattern(e, fireAngle);
+          }
+        } else {
+          // Hold cooldown just above windup threshold so re-entering range always telegraphs cleanly
+          e.attackCd = Math.max(BOSS_WINDUP_SEC + 0.05, e.attackCd - dt * speedMult);
+          e.windupActive = false;
         }
 
         if (e.type === 'BOSS') {
           e.phaseTimer -= dt;
           if (e.phaseTimer <= 0) {
             e.phaseTimer = 6.5;
-            const els: ElementKey[] = ['FIRE', 'FROST', 'STONE'];
-            e.element = els[(els.indexOf(e.element) + 1) % els.length];
+            e.element = BOSS_ELEMENTS[(BOSS_ELEMENTS.indexOf(e.element) + 1) % BOSS_ELEMENTS.length];
             this.fx.spawnRing(e.x, e.y, 110, ELEMENTS[e.element].color, 0.45, 4);
             this.fx.spawnText(e.x, e.y - 48, `SHIFTED: ${e.element}!`, ELEMENTS[e.element].color, 1.1);
           }
@@ -872,10 +1278,15 @@ export class RuneslingerGame implements IGameInstance {
         continue;
       }
 
+      // Seeker catalyst ONLY homes onto visible engageable enemies!
       if (pr.fromPlayer && pr.catalyst === 'seeker') {
         let nearest: Enemy | null = null;
         let bestD = 330;
-        for (const e of this.enemies) {
+        for (let k = 0; k < this.enemies.length; k++) {
+          const e = this.enemies[k];
+          if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, this.engageBounds)) {
+            continue;
+          }
           const d = Math.hypot(e.x - pr.x, e.y - pr.y);
           if (d < bestD) {
             bestD = d;
@@ -898,7 +1309,8 @@ export class RuneslingerGame implements IGameInstance {
       pr.y += pr.vy * dt;
 
       let hitWall = false;
-      for (const ob of obelisks) {
+      for (let o = 0; o < obelisks.length; o++) {
+        const ob = obelisks[o];
         const dx = pr.x - ob.x;
         const dy = pr.y - ob.y;
         const d = Math.hypot(dx, dy);
@@ -926,17 +1338,35 @@ export class RuneslingerGame implements IGameInstance {
       }
 
       if (pr.fromPlayer) {
+        let consumed = false;
         for (let j = this.enemies.length - 1; j >= 0; j--) {
           const e = this.enemies[j];
           if (Math.hypot(e.x - pr.x, e.y - pr.y) < e.radius + pr.radius) {
+            if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, this.engageBounds)) {
+              // Out-of-range / off-screen enemy: ward off shot cleanly instead of allowing sniping!
+              this.fx.spawnBurst(pr.x, pr.y, '#38bdf8', 6, 95);
+              this.fx.spawnRing(pr.x, pr.y, 18, '#38bdf8', 0.22, 2);
+              if (this.outOfRangeTextCd <= 0) {
+                this.fx.spawnText(e.x, e.y - e.radius - 18, 'OUT OF RANGE', '#7dd3fc', 0.85);
+                this.outOfRangeTextCd = 0.75;
+              }
+              this.projectiles.splice(i, 1);
+              consumed = true;
+              break;
+            }
+
             this.applyHitToEnemy(e, j, pr);
             if (pr.catalyst === 'shatter' && !pr.isChild) {
               for (let s = 0; s < 3; s++) {
                 const sa = Math.random() * Math.PI * 2;
+                const cx = pr.x + Math.cos(sa) * 16;
+                const cy = pr.y + Math.sin(sa) * 16;
                 this.projectiles.push({
                   fromPlayer: true,
-                  x: pr.x + Math.cos(sa) * 16,
-                  y: pr.y + Math.sin(sa) * 16,
+                  startX: cx,
+                  startY: cy,
+                  x: cx,
+                  y: cy,
                   vx: Math.cos(sa) * pr.speed * 0.85,
                   vy: Math.sin(sa) * pr.speed * 0.85,
                   speed: pr.speed * 0.85,
@@ -950,8 +1380,24 @@ export class RuneslingerGame implements IGameInstance {
               }
             }
             this.projectiles.splice(i, 1);
+            consumed = true;
             break;
           }
+        }
+        if (consumed) continue;
+
+        // Clamp player projectile max travel distance (460px) or off-screen boundary
+        const tdx = pr.x - pr.startX;
+        const tdy = pr.y - pr.startY;
+        const outOfBounds =
+          pr.x < this.engageBounds.minX ||
+          pr.x > this.engageBounds.maxX ||
+          pr.y < this.engageBounds.minY ||
+          pr.y > this.engageBounds.maxY;
+        if (tdx * tdx + tdy * tdy > MAX_PLAYER_PROJ_DIST_SQ || outOfBounds) {
+          this.fx.spawnBurst(pr.x, pr.y, ELEMENTS[pr.element].glow, 4, 65);
+          this.projectiles.splice(i, 1);
+          continue;
         }
       } else if (Math.hypot(p.x - pr.x, p.y - pr.y) < p.r + pr.radius) {
         if (p.invuln <= 0) this.damagePlayer(pr.dmg);
@@ -965,55 +1411,70 @@ export class RuneslingerGame implements IGameInstance {
 
   private fireEnemyPattern(e: Enemy, baseA: number): void {
     if (e.type === 'WARDEN' || e.type === 'BOSS') {
-      e.attackCd = e.type === 'BOSS' ? 1.15 : 1.55;
+      const isBoss = e.type === 'BOSS';
+      e.attackCd = isBoss ? 0.96 : 1.22;
       e.patternStep++;
       if (e.patternStep % 2 === 0) {
-        const count = e.type === 'BOSS' ? 12 : 8;
+        const count = isBoss ? 12 : 8;
+        const speed = isBoss ? 295 : 285;
+        const dmg = isBoss ? 26 : 24;
         for (let k = 0; k < count; k++) {
           const a = (k * Math.PI * 2) / count + e.patternStep * 0.35;
           this.projectiles.push({
             fromPlayer: false,
+            startX: e.x,
+            startY: e.y,
             x: e.x,
             y: e.y,
-            vx: Math.cos(a) * 240,
-            vy: Math.sin(a) * 240,
-            speed: 240,
+            vx: Math.cos(a) * speed,
+            vy: Math.sin(a) * speed,
+            speed,
             radius: 7,
-            dmg: 12,
+            dmg,
             element: e.element,
             bounces: 0,
             life: 2.5,
           });
         }
       } else {
-        for (let k = -1; k <= 1; k++) {
-          const a = baseA + k * 0.24;
+        const halfSpreadCount = isBoss ? 2 : 1; // Boss: 5-way burst; Warden: 3-way burst
+        const stepRad = isBoss ? 0.17 : 0.24;
+        const speed = 350;
+        const dmg = isBoss ? 28 : 26;
+        for (let k = -halfSpreadCount; k <= halfSpreadCount; k++) {
+          const a = baseA + k * stepRad;
           this.projectiles.push({
             fromPlayer: false,
+            startX: e.x,
+            startY: e.y,
             x: e.x,
             y: e.y,
-            vx: Math.cos(a) * 310,
-            vy: Math.sin(a) * 310,
-            speed: 310,
+            vx: Math.cos(a) * speed,
+            vy: Math.sin(a) * speed,
+            speed,
             radius: 7,
-            dmg: 14,
+            dmg,
             element: e.element,
             bounces: 0,
             life: 2.2,
           });
         }
       }
+      this.fx.spawnRing(e.x, e.y, e.radius + 36, ELEMENTS[e.element].color, 0.22, 3);
     } else {
-      e.attackCd = 1.9;
+      e.attackCd = 1.35;
+      const speed = 315;
       this.projectiles.push({
         fromPlayer: false,
+        startX: e.x,
+        startY: e.y,
         x: e.x,
         y: e.y,
-        vx: Math.cos(baseA) * 260,
-        vy: Math.sin(baseA) * 260,
-        speed: 260,
+        vx: Math.cos(baseA) * speed,
+        vy: Math.sin(baseA) * speed,
+        speed,
         radius: 6,
-        dmg: 10,
+        dmg: 20,
         element: e.element,
         bounces: 0,
         life: 2.0,
@@ -1041,7 +1502,12 @@ export class RuneslingerGame implements IGameInstance {
     const finalDmg = Math.round(pr.dmg * elMult * shieldMult);
     e.hp -= finalDmg;
     e.hitFlash = 0.12;
-    e.alerted = true;
+    if (!e.alerted) {
+      e.alerted = true;
+      e.attackCd = Math.max(e.attackCd, 0.48);
+      e.windupActive = false;
+      this.fx.spawnText(e.x, e.y - e.radius - 26, '!', '#fde047', 1.15);
+    }
     if (pr.element === 'FROST') e.chillTimer = 2.5;
 
     const color = elMult > 1 ? '#fbbf24' : elMult < 1 ? '#94a3b8' : '#ffffff';
@@ -1049,6 +1515,7 @@ export class RuneslingerGame implements IGameInstance {
     this.fx.spawnBurst(pr.x, pr.y, ELEMENTS[pr.element].color, 8, 140);
 
     if (e.hp <= 0) {
+      if (this.lockedEnemy === e) this.lockedEnemy = null;
       this.enemies.splice(index, 1);
       const isMajor = e.type === 'WARDEN' || e.type === 'BOSS';
       this.camera.addShake(isMajor ? 15 : 5);
@@ -1056,7 +1523,7 @@ export class RuneslingerGame implements IGameInstance {
         this.fx.spawnRing(e.x, e.y, 130, ELEMENTS[e.element].color, 0.45, 5);
       }
       this.fx.spawnBurst(e.x, e.y, ELEMENTS[e.element].color, 26, 260);
-      this.player.hp = Math.min(this.player.maxHp, this.player.hp + 8);
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + 5);
 
       if (e.type === 'WARDEN') {
         this.shrinesDestroyed++;
@@ -1064,7 +1531,17 @@ export class RuneslingerGame implements IGameInstance {
         this.fx.spawnText(e.x, e.y - 38, 'SHRINE SHATTERED!', '#fbbf24', 1.2);
         if (this.shrinesDestroyed >= 3) {
           const bossBridge = this.world.bridges.find((b) => b.isBossBridge);
-          if (bossBridge) bossBridge.active = true;
+          if (bossBridge && !bossBridge.active) {
+            bossBridge.active = true;
+            this.bossBridgeUnlockFlash = 2.8;
+            this.camera.addShake(16);
+            const mx = (bossBridge.x1 + bossBridge.x2) * 0.5;
+            const my = (bossBridge.y1 + bossBridge.y2) * 0.5;
+            this.fx.spawnRing(this.player.x, this.player.y, 150, '#fb7185', 0.65, 5);
+            this.fx.spawnRing(mx, my, 180, '#fbbf24', 0.75, 5);
+            this.fx.spawnBurst(mx, my, '#fb7185', 24, 220);
+            this.fx.spawnText(this.player.x, this.player.y - 54, 'NE BOSS BRIDGE UNLOCKED!', '#fb7185', 1.3);
+          }
         }
         this.updateObjectiveHud();
       } else if (e.type === 'BOSS') {
@@ -1075,7 +1552,7 @@ export class RuneslingerGame implements IGameInstance {
 
   private damagePlayer(dmg: number): void {
     this.player.hp = Math.max(0, this.player.hp - dmg);
-    this.player.invuln = 0.65;
+    this.player.invuln = 0.58;
     this.camera.addShake(11);
     this.fx.spawnBurst(this.player.x, this.player.y, '#ef4444', 14, 180);
     if (this.player.hp <= 0) this.endRun(false);
@@ -1083,6 +1560,7 @@ export class RuneslingerGame implements IGameInstance {
 
   private endRun(won: boolean): void {
     this.over = true;
+    this.lockedEnemy = null;
     this.loop.setPaused(true);
     this.gctx.recordRunResult(won, won ? `${this.runElapsed.toFixed(1)}s` : undefined, this.runElapsed, true);
     this.showIntroModal({ won });
@@ -1094,6 +1572,133 @@ export class RuneslingerGame implements IGameInstance {
     if (this.hudEls.dash) this.hudEls.dash.style.width = `${Math.max(0, (1 - this.player.dashCd / 1.12) * 100)}%`;
   }
 
+  private tracePoly(ctx: CanvasRenderingContext2D, poly: Array<{ x: number; y: number }>, offsetY = 0): void {
+    ctx.beginPath();
+    for (let k = 0; k < poly.length; k++) {
+      const pt = poly[k];
+      if (k === 0) ctx.moveTo(pt.x, pt.y + offsetY);
+      else ctx.lineTo(pt.x, pt.y + offsetY);
+    }
+    ctx.closePath();
+  }
+
+  private drawEnemyWindupTelegraph(ctx: CanvasRenderingContext2D, e: Enemy): void {
+    const prog = clamp(1 - e.attackCd / BOSS_WINDUP_SEC, 0, 1);
+    const el = ELEMENTS[e.element];
+    const nextIsRing = (e.patternStep + 1) % 2 === 0;
+    const isBoss = e.type === 'BOSS';
+
+    ctx.save();
+    ctx.translate(e.x, e.y);
+
+    // Layered zero-blur radiant windup glow aura
+    ctx.globalAlpha = 0.16 + prog * 0.28;
+    ctx.fillStyle = el.color;
+    ctx.beginPath();
+    ctx.arc(0, 0, e.radius * (1.25 + prog * 0.65), 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = 0.35 + prog * 0.55;
+    ctx.strokeStyle = el.glow;
+    ctx.lineWidth = 2 + prog * 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, e.radius * (1.05 + (1 - prog) * 0.7), 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (nextIsRing) {
+      // Radial burst spokes showing imminent ring volley
+      const spokes = isBoss ? 12 : 8;
+      const innerR = e.radius + 6;
+      const outerR = e.radius + 22 + prog * 26;
+      ctx.globalAlpha = 0.38 + prog * 0.52;
+      ctx.strokeStyle = el.glow;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let k = 0; k < spokes; k++) {
+        const a = (k * Math.PI * 2) / spokes + (e.patternStep + 1) * 0.35;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        ctx.moveTo(ca * innerR, sa * innerR);
+        ctx.lineTo(ca * outerR, sa * outerR);
+      }
+      ctx.stroke();
+    } else {
+      // Crisp aimed burst rays (3-way for Warden, 5-way for Boss)
+      const halfCount = isBoss ? 2 : 1;
+      const stepRad = isBoss ? 0.17 : 0.24;
+      const rayLen = 88 + prog * 72;
+      ctx.globalAlpha = 0.3 + prog * 0.55;
+      ctx.strokeStyle = el.glow;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      for (let k = -halfCount; k <= halfCount; k++) {
+        const a = e.windupAngle + k * stepRad;
+        ctx.moveTo(Math.cos(a) * (e.radius + 4), Math.sin(a) * (e.radius + 4));
+        ctx.lineTo(Math.cos(a) * rayLen, Math.sin(a) * rayLen);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+  }
+
+  private drawBossWaypoint(ctx: CanvasRenderingContext2D, nowSec: number): void {
+    if (this.shrinesDestroyed < 3 || this.over) return;
+    const bossIsland = this.world.islands[7];
+    if (!bossIsland || bossIsland.cleared) return;
+
+    // Only draw compass arrow if Boss Sanctum center is off-screen
+    if (
+      bossIsland.x >= this.renderBounds.minX + 120 &&
+      bossIsland.x <= this.renderBounds.maxX - 120 &&
+      bossIsland.y >= this.renderBounds.minY + 120 &&
+      bossIsland.y <= this.renderBounds.maxY - 120
+    ) {
+      return;
+    }
+
+    const dx = bossIsland.x - this.player.x;
+    const dy = bossIsland.y - this.player.y;
+    const ang = Math.atan2(dy, dx);
+    const pulse = 1 + Math.sin(nowSec * 7.5) * 0.14;
+    const cx = this.viewW * 0.5;
+    const cy = this.viewH * 0.5;
+    const marginX = Math.max(96, this.viewW * 0.5 - 64);
+    const marginY = Math.max(76, this.viewH * 0.5 - 64);
+    const cos = Math.cos(ang);
+    const sin = Math.sin(ang);
+    const tX = Math.abs(cos) > 0.001 ? marginX / Math.abs(cos) : 9999;
+    const tY = Math.abs(sin) > 0.001 ? marginY / Math.abs(sin) : 9999;
+    const edgeD = Math.min(tX, tY);
+    const ax = cx + cos * edgeD;
+    const ay = cy + sin * edgeD;
+
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(ang);
+    ctx.scale(pulse, pulse);
+
+    ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 18, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#fb7185';
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(14, 0);
+    ctx.lineTo(-9, -9);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-9, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private render(nowSec: number): void {
     const ctx = this.gctx.ctx;
     drawArchipelagoBackdrop(ctx, this.viewW, this.viewH, this.camera.x, this.camera.y, this.stars, nowSec);
@@ -1101,10 +1706,39 @@ export class RuneslingerGame implements IGameInstance {
     ctx.save();
     this.camera.applyTransform(ctx, this.viewW, this.viewH);
 
-    const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160);
+    const rawRenderBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 180);
+    this.renderBounds.minX = rawRenderBounds.minX;
+    this.renderBounds.maxX = rawRenderBounds.maxX;
+    this.renderBounds.minY = rawRenderBounds.minY;
+    this.renderBounds.maxY = rawRenderBounds.maxY;
+    const bounds = this.renderBounds;
 
-    // 1. Radiant Light-Bridges (frustum culled)
-    for (const b of this.world.bridges) {
+    const bridgePat = worldArt.getPattern(
+      ctx,
+      'runeslinger',
+      RUNESLINGER_TILES.LIGHT_BRIDGE[0],
+      RUNESLINGER_TILES.LIGHT_BRIDGE[1],
+      1
+    );
+    const cliffPat = worldArt.getPattern(
+      ctx,
+      'runeslinger',
+      RUNESLINGER_TILES.CLIFF_RIM[0],
+      RUNESLINGER_TILES.CLIFF_RIM[1],
+      1.25
+    );
+    const rimPat = worldArt.getPattern(
+      ctx,
+      'runeslinger',
+      RUNESLINGER_TILES.CLIFF_RIM[0],
+      RUNESLINGER_TILES.CLIFF_RIM[1],
+      1
+    );
+
+    // 1. Pixel-Art Radiant Light-Bridges (frustum culled, zero shadowBlur)
+    const bridges = this.world.bridges;
+    for (let i = 0; i < bridges.length; i++) {
+      const b = bridges[i];
       if (
         Math.max(b.x1, b.x2) < bounds.minX ||
         Math.min(b.x1, b.x2) > bounds.maxX ||
@@ -1113,92 +1747,216 @@ export class RuneslingerGame implements IGameInstance {
       ) {
         continue;
       }
+
       ctx.save();
-      ctx.lineCap = 'round';
       if (b.active) {
-        ctx.strokeStyle = b.isBossBridge ? 'rgba(244, 63, 94, 0.24)' : 'rgba(56, 189, 248, 0.19)';
-        ctx.lineWidth = b.width;
+        const halfW = b.width * 0.5;
+        const bossSurge = b.isBossBridge && this.bossBridgeUnlockFlash > 0
+          ? 0.25 + Math.sin(nowSec * 16) * 0.15
+          : 0;
+
+        // Soft outer energy halo (zero shadowBlur)
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = b.isBossBridge ? 'rgba(244, 63, 94, 0.24)' : 'rgba(56, 189, 248, 0.18)';
+        ctx.lineWidth = b.width + 16;
         ctx.beginPath();
         ctx.moveTo(b.x1, b.y1);
         ctx.lineTo(b.x2, b.y2);
         ctx.stroke();
 
-        ctx.strokeStyle = b.isBossBridge ? 'rgba(251, 113, 133, 0.72)' : 'rgba(125, 211, 252, 0.56)';
-        ctx.lineWidth = 4;
-        ctx.setLineDash([14, 10]);
-        ctx.lineDashOffset = -nowSec * 36;
+        // Pixel-art tiled light-bridge band aligned along the bridge axis
+        ctx.save();
+        ctx.translate(b.x1, b.y1);
+        ctx.rotate(b.angle);
+        ctx.imageSmoothingEnabled = false;
+        const bandH = b.width * 0.92;
+        const bandTop = -bandH * 0.5;
+        if (bridgePat) {
+          const flow = (nowSec * (b.isBossBridge ? 42 : 24)) % 32;
+          ctx.save();
+          ctx.translate(flow, bandTop);
+          ctx.globalAlpha = 0.88;
+          ctx.fillStyle = bridgePat;
+          ctx.fillRect(-flow, 0, b.length, bandH);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = b.isBossBridge ? 'rgba(244, 63, 94, 0.34)' : 'rgba(56, 189, 248, 0.26)';
+          ctx.fillRect(0, bandTop, b.length, bandH);
+        }
+
+        if (b.isBossBridge) {
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
+          ctx.globalAlpha = Math.min(0.85, 0.45 + bossSurge);
+          ctx.fillRect(0, bandTop, b.length, bandH);
+          ctx.globalAlpha = 1;
+        }
+
+        // Glowing crisp border energy rails
+        ctx.strokeStyle = b.isBossBridge ? '#fb7185' : '#7dd3fc';
+        ctx.lineWidth = b.isBossBridge ? 3 : 2.2;
+        ctx.globalAlpha = b.isBossBridge ? 0.85 : 0.62;
         ctx.beginPath();
-        ctx.moveTo(b.x1, b.y1);
-        ctx.lineTo(b.x2, b.y2);
+        ctx.moveTo(0, -halfW + 3);
+        ctx.lineTo(b.length, -halfW + 3);
+        ctx.moveTo(0, halfW - 3);
+        ctx.lineTo(b.length, halfW - 3);
         ctx.stroke();
+
+        // Center directional energy dashes
+        ctx.strokeStyle = b.isBossBridge ? '#fde047' : '#e0f2fe';
+        ctx.lineWidth = 3;
+        ctx.globalAlpha = b.isBossBridge ? 0.78 : 0.46;
+        ctx.setLineDash([14, 14]);
+        ctx.lineDashOffset = -nowSec * (b.isBossBridge ? 54 : 36);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(b.length, 0);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
       } else {
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+        // Locked Boss Bridge seal cue
+        ctx.strokeStyle = 'rgba(244, 63, 94, 0.22)';
         ctx.lineWidth = 4;
         ctx.setLineDash([8, 14]);
         ctx.beginPath();
         ctx.moveTo(b.x1, b.y1);
         ctx.lineTo(b.x2, b.y2);
         ctx.stroke();
+        ctx.setLineDash([]);
       }
       ctx.restore();
     }
 
-    // 2. Floating Islands with Extruded Low-Poly Cliff Base (frustum culled)
-    for (const isl of this.world.islands) {
+    // 2. Pixel-Art Floating Islands, Craggy Stone Rims, Shrines & Obelisks (frustum culled)
+    const islands = this.world.islands;
+    for (let i = 0; i < islands.length; i++) {
+      const isl = islands[i];
       if (
-        isl.x + isl.rx < bounds.minX ||
-        isl.x - isl.rx > bounds.maxX ||
-        isl.y + isl.ry < bounds.minY ||
-        isl.y - isl.ry > bounds.maxY
+        isl.x + isl.rx + 24 < bounds.minX ||
+        isl.x - isl.rx - 24 > bounds.maxX ||
+        isl.y + isl.ry + 44 < bounds.minY ||
+        isl.y - isl.ry - 24 > bounds.maxY
       ) {
         continue;
       }
-      ctx.fillStyle = '#0a1120';
-      ctx.beginPath();
-      isl.poly.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y + 28) : ctx.lineTo(pt.x, pt.y + 28)));
-      ctx.closePath();
-      ctx.fill();
 
-      ctx.fillStyle = isl.role === 'BOSS' ? '#1f122b' : '#152039';
-      ctx.strokeStyle = isl.cleared ? '#334155' : ELEMENTS[isl.element].color;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      isl.poly.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
-      ctx.closePath();
+      // 2a. Extruded Pixel-Art Craggy Cliff Underside
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      this.tracePoly(ctx, isl.poly, 30);
+      ctx.fillStyle = cliffPat ?? '#0a1120';
       ctx.fill();
+      ctx.fillStyle = 'rgba(5, 8, 18, 0.62)';
+      ctx.fill();
+      ctx.strokeStyle = '#040710';
+      ctx.lineWidth = 4;
+      ctx.lineJoin = 'round';
       ctx.stroke();
 
-      if (isl.role === 'SHRINE' || isl.role === 'BOSS') {
-        ctx.strokeStyle = isl.cleared ? 'rgba(100,116,139,0.22)' : `${ELEMENTS[isl.element].color}60`;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(isl.x, isl.y, 74, 0, Math.PI * 2);
+      // 2b. Cached Pixel-Art Stone Interior Fill
+      const floorPat = worldArt.getPattern(ctx, 'runeslinger', isl.floorTile[0], isl.floorTile[1], 1.5);
+      this.tracePoly(ctx, isl.poly, 0);
+      ctx.fillStyle = floorPat ?? (isl.role === 'BOSS' ? '#1f122b' : '#152039');
+      ctx.fill();
+
+      // 2c. Crisp Pixel-Art Craggy Stone Rim + Elemental Trim
+      ctx.strokeStyle = '#070b16';
+      ctx.lineWidth = 12;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      if (rimPat) {
+        ctx.strokeStyle = rimPat;
+        ctx.lineWidth = 8;
         ctx.stroke();
       }
 
-      // Obelisk Cover Pillars
-      for (const ob of isl.obelisks) {
-        ctx.fillStyle = '#070b15';
+      ctx.strokeStyle = isl.cleared ? '#475569' : ELEMENTS[isl.element].color;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+
+      // 2d. Pixel-Art Shrine / Boss Sanctum Center Pedestal
+      if (isl.role === 'SHRINE' || isl.role === 'BOSS') {
+        const altarSize = isl.role === 'BOSS' ? 76 : 64;
+        const altarDrawn = worldArt.drawTile(
+          ctx,
+          'runeslinger',
+          RUNESLINGER_TILES.SHRINE_ALTAR[0],
+          RUNESLINGER_TILES.SHRINE_ALTAR[1],
+          isl.x - altarSize * 0.5,
+          isl.y - altarSize * 0.5,
+          altarSize,
+          altarSize
+        );
+        if (!altarDrawn) {
+          ctx.fillStyle = '#1e293b';
+          ctx.beginPath();
+          ctx.arc(isl.x, isl.y, 26, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.strokeStyle = isl.cleared ? 'rgba(100,116,139,0.24)' : ELEMENTS[isl.element].ringAlpha;
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.arc(ob.x, ob.y + 7, ob.r, 0, Math.PI * 2);
+        ctx.arc(isl.x, isl.y, isl.role === 'BOSS' ? 86 : 74, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // 2e. Decorative Pixel-Art Crystal Clusters & Weathered Columns
+      const props = isl.props;
+      for (let pIdx = 0; pIdx < props.length; pIdx++) {
+        const prop = props[pIdx];
+        worldArt.drawTile(
+          ctx,
+          'runeslinger',
+          prop.tile[0],
+          prop.tile[1],
+          prop.x - prop.size * 0.5,
+          prop.y - prop.size * 0.65,
+          prop.size,
+          prop.size
+        );
+      }
+
+      // 2f. Pixel-Art Obelisk Cover Pillars (nearest-neighbor, zero gradients / zero shadowBlur)
+      const obTile = ELEMENTS[isl.element].obeliskTile;
+      const islObelisks = isl.obelisks;
+      for (let oIdx = 0; oIdx < islObelisks.length; oIdx++) {
+        const ob = islObelisks[oIdx];
+        // Crisp dark ground shadow beneath obelisk base
+        ctx.fillStyle = 'rgba(4, 7, 16, 0.58)';
+        ctx.beginPath();
+        ctx.ellipse(ob.x, ob.y + ob.r * 0.45, ob.r * 1.05, ob.r * 0.58, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        const obGrad = ctx.createRadialGradient(ob.x - 6, ob.y - 6, 3, ob.x, ob.y, ob.r);
-        obGrad.addColorStop(0, '#475569');
-        obGrad.addColorStop(1, '#1e293b');
-        ctx.fillStyle = obGrad;
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(ob.x, ob.y, ob.r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        const drawSize = Math.round(ob.r * 2.55);
+        const drawn = worldArt.drawTile(
+          ctx,
+          'runeslinger',
+          obTile[0],
+          obTile[1],
+          ob.x - drawSize * 0.5,
+          ob.y - drawSize * 0.64,
+          drawSize,
+          drawSize
+        );
+        if (!drawn) {
+          ctx.fillStyle = '#1e293b';
+          ctx.strokeStyle = '#94a3b8';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(ob.x, ob.y, ob.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
       }
     }
 
-    // 3. Enemies (frustum culled — zero off-screen sprite draw calls!)
-    for (const e of this.enemies) {
-      const pad = e.detectRange + 40;
+    // 3. Enemies + Warden/Boss 0.35s Windup Telegraph Glow (frustum culled)
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      const pad = e.detectRange + 48;
       if (
         e.x + pad < bounds.minX ||
         e.x - pad > bounds.maxX ||
@@ -1207,19 +1965,48 @@ export class RuneslingerGame implements IGameInstance {
       ) {
         continue;
       }
+      if (
+        e.alerted &&
+        e.windupActive &&
+        (e.type === 'WARDEN' || e.type === 'BOSS') &&
+        e.attackCd > 0 &&
+        e.attackCd <= BOSS_WINDUP_SEC
+      ) {
+        this.drawEnemyWindupTelegraph(ctx, e);
+      }
       drawRuneslingerEnemy(ctx, e, ELEMENTS[e.element].color, nowSec);
     }
 
-    // 4. Hero: Vaelen
+    // 3b. Mobile Auto-Lock / Aim-Assist Target Reticle
+    if (this.lockedEnemy) {
+      drawTargetLockReticle(
+        ctx,
+        this.lockedEnemy.x,
+        this.lockedEnemy.y,
+        this.lockedEnemy.radius,
+        ELEMENTS[RUNE_CATALOG.cores[this.equipped.core].element].glow,
+        nowSec
+      );
+    }
+
+    // 4. Hero: Vaelen (reused options object, zero per-frame allocation)
     const coreColor = ELEMENTS[RUNE_CATALOG.cores[this.equipped.core].element].color;
-    drawVaelen(ctx, this.player.x, this.player.y, this.player.aimX, this.player.aimY, coreColor, nowSec, {
-      invuln: this.player.invuln,
-      dashing: this.player.dashTime > 0,
-      moveSpeed: Math.hypot(this.player.vx, this.player.vy),
-    });
+    this.vaelenDrawOpts.invuln = this.player.invuln;
+    this.vaelenDrawOpts.dashing = this.player.dashTime > 0;
+    this.vaelenDrawOpts.moveSpeed = Math.hypot(this.player.vx, this.player.vy);
+    drawVaelen(ctx, this.player.x, this.player.y, this.player.aimX, this.player.aimY, coreColor, nowSec, this.vaelenDrawOpts);
 
     // 5. Projectiles (zero-blur layered glow halos for smooth 60 FPS casting!)
-    for (const pr of this.projectiles) {
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const pr = this.projectiles[i];
+      if (
+        pr.x + 20 < bounds.minX ||
+        pr.x - 20 > bounds.maxX ||
+        pr.y + 20 < bounds.minY ||
+        pr.y - 20 > bounds.maxY
+      ) {
+        continue;
+      }
       const el = ELEMENTS[pr.element];
       ctx.fillStyle = pr.fromPlayer ? el.color : '#f43f5e';
       ctx.globalAlpha = 0.28;
@@ -1237,11 +2024,14 @@ export class RuneslingerGame implements IGameInstance {
     this.fx.render(ctx, bounds);
     ctx.restore();
 
-    // 7. Draggable Island Mini-Radar
-    this.drawMiniRadar();
+    // 7. Boss Sanctum Off-Screen Edge Waypoint (once NE Boss Bridge unlocks)
+    this.drawBossWaypoint(ctx, nowSec);
+
+    // 8. Draggable Island Mini-Radar
+    this.drawMiniRadar(nowSec);
   }
 
-  private drawMiniRadar(): void {
+  private drawMiniRadar(nowSec: number): void {
     const mini = this.hudEls.miniCanvas;
     const mctx = this.hudEls.miniCtx;
     if (!mini || !mctx) return;
@@ -1254,13 +2044,43 @@ export class RuneslingerGame implements IGameInstance {
     mctx.clearRect(0, 0, w, h);
 
     const scale = rr / 1650;
-    for (const isl of this.world.islands) {
+
+    // Draw bridge connections (with glowing pulsing crimson-gold highlight on active Boss Bridge)
+    const bridges = this.world.bridges;
+    for (let i = 0; i < bridges.length; i++) {
+      const b = bridges[i];
+      const x1 = rx + (b.x1 - this.player.x) * scale;
+      const y1 = ry + (b.y1 - this.player.y) * scale;
+      const x2 = rx + (b.x2 - this.player.x) * scale;
+      const y2 = ry + (b.y2 - this.player.y) * scale;
+      if (b.isBossBridge) {
+        mctx.strokeStyle = b.active
+          ? Math.floor(nowSec * 5) % 2 === 0
+            ? '#fb7185'
+            : '#fde047'
+          : 'rgba(148, 163, 184, 0.25)';
+        mctx.lineWidth = b.active ? 2 : 1;
+      } else {
+        mctx.strokeStyle = 'rgba(56, 189, 248, 0.24)';
+        mctx.lineWidth = 1;
+      }
+      mctx.beginPath();
+      mctx.moveTo(x1, y1);
+      mctx.lineTo(x2, y2);
+      mctx.stroke();
+    }
+
+    const islands = this.world.islands;
+    for (let i = 0; i < islands.length; i++) {
+      const isl = islands[i];
       const dx = (isl.x - this.player.x) * scale;
       const dy = (isl.y - this.player.y) * scale;
-      if (Math.hypot(dx, dy) > rr - 5) continue;
+      if (Math.hypot(dx, dy) > rr - 4) continue;
       mctx.fillStyle =
         isl.role === 'BOSS'
-          ? '#fb7185'
+          ? this.shrinesDestroyed >= 3
+            ? '#fb7185'
+            : '#9f1239'
           : isl.role === 'SHRINE' && !isl.cleared
           ? ELEMENTS[isl.element].color
           : '#475569';
@@ -1310,6 +2130,10 @@ export class RuneslingerGame implements IGameInstance {
   public destroy(): void {
     this.loop.stop();
     this.input.destroy();
+    for (let i = 0; i < this.extraCleanups.length; i++) {
+      this.extraCleanups[i]();
+    }
+    this.extraCleanups.length = 0;
     this.gctx.hudRoot.innerHTML = '';
     this.gctx.touchRoot.innerHTML = '';
   }
