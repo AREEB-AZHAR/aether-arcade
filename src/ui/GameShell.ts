@@ -1,3 +1,4 @@
+import { performanceProfile } from '../engine/PerformanceProfile';
 import { isMobilePlatform } from '../engine/Platform';
 import type { GameRegistryEntry, IGameInstance } from '../engine/types';
 import { saveStore } from '../storage/SaveStore';
@@ -70,7 +71,7 @@ export function mountGameShell(
   `;
 
   const canvas = root.querySelector<HTMLCanvasElement>('#game-canvas')!;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { alpha: false })!;
   const hudRoot = root.querySelector<HTMLElement>('#shell-hud-root')!;
   const touchRoot = root.querySelector<HTMLElement>('#shell-touch-root')!;
   const pauseModal = root.querySelector<HTMLElement>('#shell-pause-modal')!;
@@ -79,6 +80,14 @@ export function mountGameShell(
 
   let instance: IGameInstance | null = null;
   let closeActiveOverlay: (() => void) | null = null;
+  let gameplayTouchVisible = false;
+  let shellPaused = false;
+
+  const syncTouchVisibility = () => {
+    touchRoot.dataset.gameplayActive =
+      gameplayTouchVisible && !shellPaused && !closeActiveOverlay ? 'true' : 'false';
+  };
+  syncTouchVisibility();
 
   const renderPauseControls = () => {
     if (isMobilePlatform()) {
@@ -99,11 +108,11 @@ export function mountGameShell(
   };
 
   const resizeCanvas = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = performanceProfile.getCanvasDpr();
     const viewW = window.innerWidth;
     const viewH = window.innerHeight;
-    canvas.width = Math.floor(viewW * dpr);
-    canvas.height = Math.floor(viewH * dpr);
+    canvas.width = Math.max(1, Math.floor(viewW * dpr));
+    canvas.height = Math.max(1, Math.floor(viewH * dpr));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     instance?.resize(viewW, viewH);
     applyTouchLayoutToRoot(touchRoot, gameId, hudRoot);
@@ -118,10 +127,19 @@ export function mountGameShell(
     recordRunResult: (won, bestLabel, numericValue, lowerIsBetter) => {
       saveStore.recordResult(m.id, won, bestLabel, numericValue, lowerIsBetter);
     },
+    setTouchControlsVisible: (visible: boolean) => {
+      gameplayTouchVisible = visible;
+      syncTouchVisibility();
+    },
   });
 
   const unsubSettings = settingsStore.subscribe(() => {
     renderPauseControls();
+    instance?.refreshSettings();
+  });
+
+  const unsubPerf = performanceProfile.subscribe(() => {
+    resizeCanvas();
     instance?.refreshSettings();
   });
 
@@ -132,9 +150,11 @@ export function mountGameShell(
 
   const setPauseOverlay = (paused: boolean, showPauseCard = paused) => {
     if (!instance) return;
+    shellPaused = paused;
     instance.setPaused(paused);
     pauseModal.style.display = showPauseCard ? 'flex' : 'none';
     pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+    syncTouchVisibility();
   };
 
   const launchTouchEditor = () => {
@@ -147,6 +167,7 @@ export function mountGameShell(
       instance?.refreshSettings();
       setPauseOverlay(true, true);
     });
+    syncTouchVisibility();
   };
 
   const launchSettings = () => {
@@ -165,6 +186,7 @@ export function mountGameShell(
         setPauseOverlay(true, true);
       },
     });
+    syncTouchVisibility();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -196,6 +218,7 @@ export function mountGameShell(
       closeActiveOverlay?.();
       closeActiveOverlay = null;
       unsubSettings();
+      unsubPerf();
       window.removeEventListener('resize', resizeCanvas);
       window.removeEventListener('keydown', onKeyDown);
       instance?.destroy();

@@ -1,9 +1,12 @@
 /**
- * Pixel-Art World Background & Tile Atlas Renderer for AetherEngine.
- * Preloads the 9 seamless 320x180 parallax layers and 3 256x64 (8x2 @ 32x32) tile atlases
- * from ./assets/ and renders crisp nearest-neighbor pixel art with cached offscreen
- * CanvasPatterns for zero per-frame allocations at 60 FPS.
+ * Lazy-Loaded Pixel-Art World Background & Tile Atlas Renderer for AetherEngine.
+ * Loads ONLY the 4 PNGs for the active game via loadTheme(theme) (zero wasted VRAM),
+ * caches integer pre-scaled parallax layers cropped strictly to the visible viewport,
+ * skips near parallax layer on 'low' tier, and uses WeakMap-cached CanvasPatterns for
+ * zero per-frame allocations at 60 FPS on low-to-mid mobile devices.
  */
+
+import { performanceProfile } from './PerformanceProfile';
 
 export type WorldTheme = 'runeslinger' | 'citadel' | 'siege';
 export type TileAtlasKey = WorldTheme;
@@ -101,12 +104,17 @@ const PARALLAX_DRIFT_SPEEDS: Record<WorldTheme, readonly [number, number, number
   siege: [0.6, 1.8, 3.4],
 };
 
+const MAX_PREBAKED_PARALLAX_SCALE = 7;
+
 class WorldArtManager {
   public static readonly TILE_SIZE = 32;
   public static readonly PARALLAX_W = 320;
   public static readonly PARALLAX_H = 180;
 
-  private parallaxLayers: Record<WorldTheme, [HTMLImageElement | null, HTMLImageElement | null, HTMLImageElement | null]> = {
+  private parallaxLayers: Record<
+    WorldTheme,
+    [HTMLImageElement | null, HTMLImageElement | null, HTMLImageElement | null]
+  > = {
     runeslinger: [null, null, null],
     citadel: [null, null, null],
     siege: [null, null, null],
@@ -118,74 +126,87 @@ class WorldArtManager {
     runeslinger: null,
   };
 
+  private scaledParallaxCache = new Map<string, HTMLCanvasElement>();
+  private scaledParallaxScaleByTheme: Partial<Record<WorldTheme, number>> = {};
+
   private tileCanvasCache = new Map<string, HTMLCanvasElement>();
   private patternCache = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasPattern>>();
 
-  private settled = false;
-  private pendingCount = 0;
+  private themePromises = new Map<WorldTheme, Promise<void>>();
+  private settledThemes = new Set<WorldTheme>();
   private loadedCount = 0;
-  private readyResolvers: Array<() => void> = [];
+  private generation = 0;
 
-  constructor() {
-    if (typeof window !== 'undefined' && typeof Image !== 'undefined') {
-      this.preloadAll();
-    } else {
-      this.settled = true;
+  // Intentionally lazy: NO eager preloadAll() in constructor.
+  // Each standalone game page calls worldArt.loadTheme(theme) for its 4 PNGs only.
+
+  private loadImage(
+    url: string,
+    gen: number,
+    onSuccess: (img: HTMLImageElement) => void
+  ): Promise<void> {
+    if (typeof window === 'undefined' || typeof Image === 'undefined') {
+      return Promise.resolve();
     }
-  }
-
-  private preloadAll(): void {
-    const themes: WorldTheme[] = ['runeslinger', 'citadel', 'siege'];
-    this.pendingCount = themes.length * 4; // 3 parallax layers + 1 atlas per theme = 12 images
-
-    for (const theme of themes) {
-      const urls = PARALLAX_URLS[theme];
-      for (let i = 0; i < 3; i++) {
-        this.loadImage(urls[i], (img) => {
-          this.parallaxLayers[theme][i] = img;
-        });
-      }
-      this.loadImage(ATLAS_URLS[theme], (img) => {
-        this.atlases[theme] = img;
-      });
-    }
-  }
-
-  private loadImage(url: string, onSuccess: (img: HTMLImageElement) => void): void {
-    const img = new Image();
-    img.decoding = 'async';
-
-    const finish = (ok: boolean) => {
-      if (ok && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        onSuccess(img);
-        this.loadedCount++;
-      }
-      this.pendingCount--;
-      if (this.pendingCount <= 0) {
-        this.settled = true;
-        for (const resolve of this.readyResolvers) resolve();
-        this.readyResolvers.length = 0;
-      }
-    };
-
-    img.onload = () => finish(true);
-    img.onerror = () => finish(false);
-    img.src = url;
-  }
-
-  /**
-   * Resolves once all 12 pixel-art assets have finished loading (or failed gracefully).
-   * Guaranteed to never hang even if an image is missing.
-   */
-  public whenReady(): Promise<void> {
-    if (this.settled) return Promise.resolve();
     return new Promise((resolve) => {
-      this.readyResolvers.push(resolve);
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        if (gen === this.generation && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          onSuccess(img);
+          this.loadedCount++;
+        }
+        resolve();
+      };
+      img.onerror = () => resolve();
+      img.src = url;
     });
   }
 
+  /**
+   * Lazily loads ONLY the 4 pixel-art PNGs belonging to a single game theme
+   * (3 parallax layers + 1 tile atlas). Idempotent and guaranteed to never hang.
+   */
+  public loadTheme(theme: WorldTheme): Promise<void> {
+    const existing = this.themePromises.get(theme);
+    if (existing) return existing;
+
+    const gen = this.generation;
+    const urls = PARALLAX_URLS[theme];
+    const tasks: Array<Promise<void>> = [
+      this.loadImage(urls[0], gen, (img) => {
+        this.parallaxLayers[theme][0] = img;
+      }),
+      this.loadImage(urls[1], gen, (img) => {
+        this.parallaxLayers[theme][1] = img;
+      }),
+      this.loadImage(urls[2], gen, (img) => {
+        this.parallaxLayers[theme][2] = img;
+      }),
+      this.loadImage(ATLAS_URLS[theme], gen, (img) => {
+        this.atlases[theme] = img;
+      }),
+    ];
+
+    const promise = Promise.all(tasks).then(() => {
+      if (gen === this.generation) {
+        this.settledThemes.add(theme);
+      }
+    });
+    this.themePromises.set(theme, promise);
+    return promise;
+  }
+
+  /**
+   * Resolves once all themes requested via loadTheme() have finished loading (or errored gracefully).
+   */
+  public whenReady(): Promise<void> {
+    if (this.themePromises.size === 0) return Promise.resolve();
+    return Promise.all(this.themePromises.values()).then(() => undefined);
+  }
+
   public isReady(): boolean {
-    return this.settled && this.loadedCount > 0;
+    return this.settledThemes.size > 0 && this.loadedCount > 0;
   }
 
   public isThemeReady(theme: WorldTheme): boolean {
@@ -197,9 +218,86 @@ class WorldArtManager {
   }
 
   /**
-   * Renders the 3-layer seamless horizontal pixel-art parallax backdrop for a realm.
-   * Uses crisp integer nearest-neighbor scaling covering viewH with smooth clamped vertical
-   * parallax headroom so top/bottom edges never show bare gaps on landscape or ultrawide screens.
+   * Releases all loaded images, offscreen scaled parallax caches, tile canvases, and CanvasPatterns
+   * so unused game textures occupy 0 bytes of mobile VRAM after leaving a game.
+   */
+  public unloadAll(): void {
+    this.generation++;
+
+    for (const c of this.scaledParallaxCache.values()) {
+      c.width = 0;
+      c.height = 0;
+    }
+    this.scaledParallaxCache.clear();
+    this.scaledParallaxScaleByTheme = {};
+
+    for (const c of this.tileCanvasCache.values()) {
+      c.width = 0;
+      c.height = 0;
+    }
+    this.tileCanvasCache.clear();
+    this.patternCache = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasPattern>>();
+
+    const themes: WorldTheme[] = ['runeslinger', 'citadel', 'siege'];
+    for (const theme of themes) {
+      this.parallaxLayers[theme][0] = null;
+      this.parallaxLayers[theme][1] = null;
+      this.parallaxLayers[theme][2] = null;
+      this.atlases[theme] = null;
+    }
+
+    this.themePromises.clear();
+    this.settledThemes.clear();
+    this.loadedCount = 0;
+  }
+
+  private getPreScaledParallaxLayer(
+    theme: WorldTheme,
+    layerIndex: number,
+    img: HTMLImageElement,
+    srcW: number,
+    srcH: number,
+    scale: number
+  ): HTMLCanvasElement | null {
+    if (scale > MAX_PREBAKED_PARALLAX_SCALE || typeof document === 'undefined') {
+      return null;
+    }
+
+    // Evict stale scales for this theme whenever viewport height crosses a scale boundary
+    const prevScale = this.scaledParallaxScaleByTheme[theme];
+    if (prevScale !== undefined && prevScale !== scale) {
+      for (let i = 0; i < 3; i++) {
+        const oldKey = `${theme}:${i}:${prevScale}`;
+        const oldCanvas = this.scaledParallaxCache.get(oldKey);
+        if (oldCanvas) {
+          oldCanvas.width = 0;
+          oldCanvas.height = 0;
+          this.scaledParallaxCache.delete(oldKey);
+        }
+      }
+    }
+    this.scaledParallaxScaleByTheme[theme] = scale;
+
+    const key = `${theme}:${layerIndex}:${scale}`;
+    let cached = this.scaledParallaxCache.get(key);
+    if (cached) return cached;
+
+    cached = document.createElement('canvas');
+    cached.width = srcW * scale;
+    cached.height = srcH * scale;
+    const octx = cached.getContext('2d');
+    if (!octx) return null;
+    octx.imageSmoothingEnabled = false;
+    octx.drawImage(img, 0, 0, srcW, srcH, 0, 0, cached.width, cached.height);
+    this.scaledParallaxCache.set(key, cached);
+    return cached;
+  }
+
+  /**
+   * Renders the multi-layer seamless horizontal pixel-art parallax backdrop for a realm.
+   * Blits 1:1 native pixels from cached integer pre-scaled offscreen canvases, crops strictly
+   * to the visible viewport rect (0..viewW, 0..viewH) for zero off-screen rasterization, and
+   * respects performanceProfile.getParallaxLayerCount() (2 layers on 'low', 3 on 'balanced'/'high').
    */
   public drawScalingParallax(
     ctx: CanvasRenderingContext2D,
@@ -212,13 +310,11 @@ class WorldArtManager {
   ): boolean {
     const layers = this.parallaxLayers[theme];
     const farImg = layers[0];
-    if (!farImg) return false;
+    if (!farImg || viewW <= 0 || viewH <= 0) return false;
 
     const srcW = farImg.naturalWidth || WorldArtManager.PARALLAX_W;
     const srcH = farImg.naturalHeight || WorldArtManager.PARALLAX_H;
 
-    // Integer scaling guarantees razor-sharp uniform pixel texels with zero shimmer.
-    // Ensure at least 24px vertical overscan headroom so gentle vertical parallax never exposes edges.
     let scale = Math.max(1, Math.ceil(viewH / srcH));
     if (scale * srcH < viewH + 24) {
       scale += 1;
@@ -229,11 +325,13 @@ class WorldArtManager {
     const slackY = Math.max(0, drawH - viewH);
     const halfSlackY = slackY * 0.5;
     const drifts = PARALLAX_DRIFT_SPEEDS[theme];
+    const layerCount = Math.min(3, performanceProfile.getParallaxLayerCount());
+    const clampedViewW = Math.ceil(viewW);
+    const clampedViewH = Math.ceil(viewH);
 
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
+    if (ctx.imageSmoothingEnabled) ctx.imageSmoothingEnabled = false;
 
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < layerCount; i++) {
       const img = layers[i];
       if (!img) continue;
 
@@ -252,17 +350,38 @@ class WorldArtManager {
         drawY = Math.floor(clampedY);
       }
 
-      for (let x = startX; x < viewW; x += drawW) {
-        ctx.drawImage(img, 0, 0, srcW, srcH, x, drawY, drawW, drawH);
+      const cropSrcY = -drawY;
+      const visH = Math.min(clampedViewH, drawH - cropSrcY);
+      if (visH <= 0) continue;
+
+      const preScaled = this.getPreScaledParallaxLayer(theme, i, img, srcW, srcH, scale);
+
+      if (preScaled) {
+        // 1:1 pixel blit cropped strictly to (0..clampedViewW, 0..visH) — zero off-screen overdraw
+        for (let x = startX; x < clampedViewW; x += drawW) {
+          const clipLeft = x < 0 ? -x : 0;
+          const destX = x + clipLeft;
+          const clipRight = Math.min(drawW, clampedViewW - x);
+          const visW = clipRight - clipLeft;
+          if (visW <= 0) continue;
+          ctx.drawImage(preScaled, clipLeft, cropSrcY, visW, visH, destX, 0, visW, visH);
+        }
+      } else {
+        // High-scale (>7x, e.g. 4K desktop) fallback with vertical source cropping
+        const sy = cropSrcY / scale;
+        const sh = visH / scale;
+        for (let x = startX; x < clampedViewW; x += drawW) {
+          ctx.drawImage(img, 0, sy, srcW, sh, x, 0, drawW, visH);
+        }
       }
     }
 
-    ctx.restore();
     return true;
   }
 
   /**
    * Draws a single 32x32 pixel-art tile from one of the three world atlases with nearest-neighbor filtering.
+   * Avoids redundant imageSmoothingEnabled toggles when already disabled.
    */
   public drawTile(
     ctx: CanvasRenderingContext2D,
@@ -278,15 +397,11 @@ class WorldArtManager {
     if (!img) return false;
 
     const tileSize = WorldArtManager.TILE_SIZE;
-    const sx = col * tileSize;
-    const sy = row * tileSize;
-
-    const prevSmooth = ctx.imageSmoothingEnabled;
-    ctx.imageSmoothingEnabled = false;
+    if (ctx.imageSmoothingEnabled) ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
       img,
-      sx,
-      sy,
+      col * tileSize,
+      row * tileSize,
       tileSize,
       tileSize,
       Math.round(dx),
@@ -294,7 +409,6 @@ class WorldArtManager {
       Math.round(dw),
       Math.round(dh)
     );
-    ctx.imageSmoothingEnabled = prevSmooth;
     return true;
   }
 
@@ -345,8 +459,8 @@ class WorldArtManager {
 
   /**
    * Draws a crisp nearest-neighbor pixel-art tiled wall filling exact rect bounds (x, y, w, h)
-   * with an optional beveled top-cap row along the top edge. Partial edge tiles are cleanly
-   * clipped to the exact hitbox rect with zero spill and zero internal seam lines.
+   * with an optional beveled top-cap row along the top edge. Uses exact integer translate
+   * undo (zero nested ctx.save/restore churn) and cached CanvasPatterns.
    */
   public drawTiledWall(
     ctx: CanvasRenderingContext2D,
@@ -375,31 +489,30 @@ class WorldArtManager {
     const capPat = topCapTile ? this.getPattern(ctx, atlas, topCapTile[0], topCapTile[1], scale) : null;
 
     if (bodyPat && (!topCapTile || capPat)) {
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-
-      let bodyStartY = ry;
-      let bodyH = rh;
+      if (ctx.imageSmoothingEnabled) ctx.imageSmoothingEnabled = false;
 
       if (capPat) {
         const capH = Math.min(step, rh);
-        ctx.save();
         ctx.translate(rx, ry);
         ctx.fillStyle = capPat;
         ctx.fillRect(0, 0, rw, capH);
-        ctx.restore();
 
-        bodyStartY = ry + capH;
-        bodyH = rh - capH;
+        const bodyH = rh - capH;
+        if (bodyH > 0) {
+          ctx.translate(0, capH);
+          ctx.fillStyle = bodyPat;
+          ctx.fillRect(0, 0, rw, bodyH);
+          ctx.translate(-rx, -(ry + capH));
+        } else {
+          ctx.translate(-rx, -ry);
+        }
+        return true;
       }
 
-      if (bodyH > 0) {
-        ctx.translate(rx, bodyStartY);
-        ctx.fillStyle = bodyPat;
-        ctx.fillRect(0, 0, rw, bodyH);
-      }
-
-      ctx.restore();
+      ctx.translate(rx, ry);
+      ctx.fillStyle = bodyPat;
+      ctx.fillRect(0, 0, rw, rh);
+      ctx.translate(-rx, -ry);
       return true;
     }
 
@@ -409,7 +522,7 @@ class WorldArtManager {
     ctx.beginPath();
     ctx.rect(rx, ry, rw, rh);
     ctx.clip();
-    ctx.imageSmoothingEnabled = false;
+    if (ctx.imageSmoothingEnabled) ctx.imageSmoothingEnabled = false;
 
     let bodyStartY = ry;
     if (topCapTile) {

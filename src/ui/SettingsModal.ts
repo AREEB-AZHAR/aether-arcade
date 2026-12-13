@@ -5,7 +5,21 @@ import {
   isCompactLandscapeViewport,
   settingsStore,
   type GameId,
+  type GraphicsQualityMode,
+  type MobileControlStyle,
 } from '../storage/SettingsStore';
+
+const QUALITY_OPTIONS: ReadonlyArray<{ mode: GraphicsQualityMode; label: string }> = [
+  { mode: 'auto', label: 'Auto' },
+  { mode: 'low', label: 'Performance' },
+  { mode: 'balanced', label: 'Balanced' },
+  { mode: 'high', label: 'High' },
+];
+
+const CONTROL_STYLE_OPTIONS: ReadonlyArray<{ style: MobileControlStyle; label: string }> = [
+  { style: 'joystick', label: 'Joystick' },
+  { style: 'dpad', label: 'D-Pad' },
+];
 
 const GAME_TITLES: Record<GameId, string> = {
   runeslinger: 'Runeslinger',
@@ -63,6 +77,8 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
   const render = () => {
     const showRange = settingsStore.getShowEnemyRange();
     const aimAssist = settingsStore.getAimAssist();
+    const qualityMode = settingsStore.getGraphicsQuality();
+    const controlStyle = settingsStore.getMobileControlStyle();
     const defs = GAME_KEYBIND_DEFS[activeGame];
     const isMobile = isMobilePlatform();
 
@@ -71,6 +87,46 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
         <div class="settings-head">
           <h2 class="game-modal-title" style="margin:0;font-size:22px;">Settings &amp; Controls</h2>
           <button class="btn btn-glass btn-sm" id="st-close">✕ Close</button>
+        </div>
+
+        <div class="settings-section">
+          <div class="toggle-row settings-chip-row">
+            <div>
+              <div class="toggle-title">Graphics Quality</div>
+              <div class="toggle-sub">Adjust visual detail for smooth gameplay on your device</div>
+            </div>
+            <div class="settings-chips" role="radiogroup" aria-label="Graphics Quality">
+              ${QUALITY_OPTIONS.map(
+                (q) => `
+                  <button
+                    type="button"
+                    class="filter-chip settings-chip ${qualityMode === q.mode ? 'active' : ''}"
+                    data-st-quality="${q.mode}"
+                    aria-pressed="${qualityMode === q.mode}"
+                  >${q.label}</button>`
+              ).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="toggle-row settings-chip-row">
+            <div>
+              <div class="toggle-title">Mobile Movement Controls</div>
+              <div class="toggle-sub">Choose smooth virtual thumbstick or classic directional D-Pad</div>
+            </div>
+            <div class="settings-chips" role="radiogroup" aria-label="Mobile Movement Controls">
+              ${CONTROL_STYLE_OPTIONS.map(
+                (c) => `
+                  <button
+                    type="button"
+                    class="filter-chip settings-chip ${controlStyle === c.style ? 'active' : ''}"
+                    data-st-control-style="${c.style}"
+                    aria-pressed="${controlStyle === c.style}"
+                  >${c.label}</button>`
+              ).join('')}
+            </div>
+          </div>
         </div>
 
         <div class="settings-section">
@@ -156,6 +212,24 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
     `;
 
     overlay.querySelector('#st-close')?.addEventListener('click', close);
+
+    overlay.querySelectorAll<HTMLButtonElement>('[data-st-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.stQuality as GraphicsQualityMode | undefined;
+        if (!mode) return;
+        settingsStore.setGraphicsQuality(mode);
+        render();
+      });
+    });
+
+    overlay.querySelectorAll<HTMLButtonElement>('[data-st-control-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const style = btn.dataset.stControlStyle as MobileControlStyle | undefined;
+        if (!style) return;
+        settingsStore.setMobileControlStyle(style);
+        render();
+      });
+    });
 
     overlay.querySelector<HTMLInputElement>('#st-range-toggle')?.addEventListener('change', (e) => {
       settingsStore.setShowEnemyRange((e.target as HTMLInputElement).checked);

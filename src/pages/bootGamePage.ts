@@ -1,21 +1,30 @@
 import '../ui/styles.css';
 
 import { enemyTileset } from '../engine/EnemyTileset';
+import { performanceProfile } from '../engine/PerformanceProfile';
 import { initPlatformDetection, requestLandscapeOrientation } from '../engine/Platform';
 import type { GameRegistryEntry } from '../engine/types';
-import { worldArt } from '../engine/WorldArt';
+import { worldArt, type WorldTheme } from '../engine/WorldArt';
 import { mountGameShell, type GameShellHandle } from '../ui/GameShell';
 import { showGameLoadingScreen } from '../ui/LoadingScreen';
 
+const THEME_BY_GAME_ID: Record<string, WorldTheme> = {
+  runeslinger: 'runeslinger',
+  'aether-clock': 'citadel',
+  'chrono-siege': 'siege',
+};
+
 /**
  * Shared bootstrap for every dedicated standalone game HTML page.
- * 1. Detects Desktop vs. Mobile platform on startup & requests landscape on mobile.
- * 2. Preloads both enemy sprites and world pixel-art assets during the Loading Screen
- *    so parallax backdrops and tile atlases are guaranteed ready on frame 1.
- * 3. Mounts isolated GameShell and ensures clean unloading on pagehide / exit.
+ * 1. Detects Desktop vs. Mobile platform, locks adaptive PerformanceProfile baseline,
+ *    and requests landscape on mobile.
+ * 2. Lazily loads ONLY the active game's 4 world pixel-art PNGs + enemy sprites during the
+ *    Loading Screen so frame 1 is ready with zero wasted mobile VRAM.
+ * 3. Mounts isolated GameShell and unloads textures cleanly on pagehide / exit.
  */
 export function bootStandaloneGamePage(entry: GameRegistryEntry): void {
   initPlatformDetection();
+  performanceProfile.refreshPlatform();
   requestLandscapeOrientation();
 
   const root = document.getElementById('app');
@@ -29,11 +38,18 @@ export function bootStandaloneGamePage(entry: GameRegistryEntry): void {
   let shell: GameShellHandle | null = null;
   let disposed = false;
   const unload = () => {
+    if (disposed) return;
     disposed = true;
     shell?.destroy();
     shell = null;
+    worldArt.unloadAll();
   };
   window.addEventListener('pagehide', unload);
+
+  const theme = THEME_BY_GAME_ID[entry.meta.id];
+  if (theme) {
+    void worldArt.loadTheme(theme);
+  }
 
   let assetsReady = false;
   const preloadPromise = Promise.all([enemyTileset.whenReady(), worldArt.whenReady()]).then(() => {

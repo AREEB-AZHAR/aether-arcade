@@ -8,14 +8,20 @@ import {
   type AimCandidate,
 } from '../../engine/CombatUtils';
 import { GameLoop } from '../../engine/GameLoop';
-import { InputManager } from '../../engine/InputManager';
+import { createMoveControlMarkup, InputManager } from '../../engine/InputManager';
 import { ParticleSystem } from '../../engine/ParticleSystem';
+import { performanceProfile } from '../../engine/PerformanceProfile';
 import { hasLineOfSight, movePlatformerBody, segmentIntersectsRect } from '../../engine/Physics';
 import { isMobilePlatform } from '../../engine/Platform';
 import { drawCitadelEnemy, drawSeraphina } from '../../engine/SpriteRenderer';
 import type { GameContext, GameMetadata, IGameInstance, Platform, Rect } from '../../engine/types';
 import { CITADEL_TILES, worldArt } from '../../engine/WorldArt';
-import { applyTouchLayoutToRoot, formatKeyLabel, settingsStore } from '../../storage/SettingsStore';
+import {
+  applyTouchLayoutToRoot,
+  formatKeyLabel,
+  settingsStore,
+  type MobileControlStyle,
+} from '../../storage/SettingsStore';
 
 interface Room {
   x: number;
@@ -141,11 +147,28 @@ export class AetherClockGame implements IGameInstance {
   private gateWarnCd = 0;
   private simTick = 0;
   private touchMounted = false;
+  private mountedMoveStyle: MobileControlStyle | null = null;
+  private touchCleanups: Array<() => void> = [];
   private touchAimWasDragged = false;
   private touchAimHoldTime = 0;
   private touchAimFireCd = 0;
   private touchAimFiredOnHold = false;
   private lockedTarget: AimCandidate | null = null;
+  private aimCandidatePool: AimCandidate[] = Array.from({ length: 12 }, () => ({
+    x: 0,
+    y: 0,
+    priority: 1,
+    radius: 26,
+  }));
+  private aimCandidatesActive: AimCandidate[] = [];
+  private tmpEnemyRect: Rect = { x: 0, y: 0, w: 48, h: 56 };
+  private smelterHeatGrad: CanvasGradient | null = null;
+  private lastHpPct = -1;
+  private lastAmmoPct = -1;
+  private lastTimerStr = '';
+  private lastTimerDanger: boolean | null = null;
+  private minimapFrame = 0;
+  private minimapDirty = true;
   private binds = settingsStore.getAllKeybinds('aether-clock');
   private lastWingName = '';
   private hudEls: {
@@ -199,6 +222,7 @@ export class AetherClockGame implements IGameInstance {
     this.mountHud();
     this.setupInputs();
     this.initLoopState();
+    this.gctx.setTouchControlsVisible(false);
     this.showModal('INTRO');
   }
 
@@ -262,69 +286,112 @@ export class AetherClockGame implements IGameInstance {
     }
   }
 
+  private teardownTouchControls(): void {
+    for (const fn of this.touchCleanups) fn();
+    this.touchCleanups.length = 0;
+    this.touchMounted = false;
+    this.mountedMoveStyle = null;
+    this.touchAimWasDragged = false;
+    this.touchAimHoldTime = 0;
+    this.touchAimFiredOnHold = false;
+    this.gctx.touchRoot.innerHTML = '';
+  }
+
   public ensureTouchControlsMounted(): void {
-    if (this.touchMounted) {
+    const desiredStyle = settingsStore.getMobileControlStyle();
+    if (this.touchMounted && this.mountedMoveStyle === desiredStyle) {
       applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
       return;
     }
+    if (this.touchMounted) {
+      this.teardownTouchControls();
+    }
     this.touchMounted = true;
+    this.mountedMoveStyle = desiredStyle;
     this.gctx.touchRoot.innerHTML = `
-      <div id="ac-t-move" data-control-id="moveStick" class="touch-stick"><span class="stick-label">8-WAY</span><div class="stick-knob"></div></div>
+      ${createMoveControlMarkup(desiredStyle, 'ac-t-move', 'moveStick', '8-WAY')}
       <div id="ac-t-aim" data-control-id="aimStick" class="touch-stick aim-stick"><span class="stick-label" style="color:#fde68a;">MUSKET</span><div class="stick-knob"></div></div>
       <button id="ac-t-jump" data-control-id="jump" class="touch-btn round" style="background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">JUMP</button>
       <button id="ac-t-dash" data-control-id="dash" class="touch-btn round" style="background:linear-gradient(135deg,#0284c7,#38bdf8);border-color:#bae6fd;">DASH</button>
       <button id="ac-t-slash" data-control-id="slash" class="touch-btn round" style="border-color:#fef08a;">RAPIER</button>
     `;
-    const moveStick = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-move');
+    const moveControl = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-move');
     const aimStick = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-aim');
     const jump = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-jump');
     const dash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-dash');
     const slash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-slash');
 
-    if (moveStick) this.input.bindVirtualStick(moveStick, 'move');
+    if (moveControl) {
+      this.touchCleanups.push(
+        desiredStyle === 'dpad'
+          ? this.input.bindDirectionalPad(moveControl)
+          : this.input.bindVirtualStick(moveControl, 'move')
+      );
+    }
     if (aimStick) {
-      this.input.bindVirtualStick(aimStick, 'aim', () => {
-        if (!this.started || this.over || this.loop.isPaused()) {
+      this.touchCleanups.push(
+        this.input.bindVirtualStick(aimStick, 'aim', () => {
+          if (!this.started || this.over || this.loop.isPaused()) {
+            this.touchAimWasDragged = false;
+            this.touchAimHoldTime = 0;
+            this.touchAimFiredOnHold = false;
+            return;
+          }
+          // Quick tap auto-aims & fires immediately; short flick-drag fires along exact dragged vector.
+          // Sustained hold-drag already fired on cadence so lifting does not waste an extra shell.
+          if (!this.touchAimFiredOnHold) {
+            this.updateAimVector(this.touchAimWasDragged);
+            this.fireFlintlock();
+          }
           this.touchAimWasDragged = false;
           this.touchAimHoldTime = 0;
           this.touchAimFiredOnHold = false;
-          return;
-        }
-        // Quick tap auto-aims & fires immediately; short flick-drag fires along exact dragged vector.
-        // Sustained hold-drag already fired on cadence so lifting does not waste an extra shell.
-        if (!this.touchAimFiredOnHold) {
-          this.updateAimVector(this.touchAimWasDragged);
-          this.fireFlintlock();
-        }
+        })
+      );
+      const onAimStart = () => {
+        if (aimStick.dataset.editing === 'true') return;
+        this.input.mouse.active = false;
         this.touchAimWasDragged = false;
         this.touchAimHoldTime = 0;
         this.touchAimFiredOnHold = false;
+      };
+      const onAimMove = () => {
+        if (aimStick.dataset.editing === 'true') return;
+        if (this.input.touch.aiming) {
+          this.touchAimWasDragged = true;
+        }
+      };
+      aimStick.addEventListener('touchstart', onAimStart, { passive: true });
+      aimStick.addEventListener('touchmove', onAimMove, { passive: true });
+      this.touchCleanups.push(() => {
+        aimStick.removeEventListener('touchstart', onAimStart);
+        aimStick.removeEventListener('touchmove', onAimMove);
       });
-      aimStick.addEventListener(
-        'touchstart',
-        () => {
-          if (aimStick.dataset.editing === 'true') return;
-          this.input.mouse.active = false;
-          this.touchAimWasDragged = false;
-          this.touchAimHoldTime = 0;
-          this.touchAimFiredOnHold = false;
-        },
-        { passive: true }
-      );
-      aimStick.addEventListener(
-        'touchmove',
-        () => {
-          if (aimStick.dataset.editing === 'true') return;
-          if (this.input.touch.aiming) {
-            this.touchAimWasDragged = true;
-          }
-        },
-        { passive: true }
+    }
+    if (jump) {
+      this.touchCleanups.push(
+        this.input.bindTapButton(jump, () => {
+          if (!this.started || this.over || this.loop.isPaused()) return;
+          this.bufferJump();
+        })
       );
     }
-    if (jump) this.input.bindTapButton(jump, () => this.bufferJump());
-    if (dash) this.input.bindTapButton(dash, () => this.triggerDashOrPhase());
-    if (slash) this.input.bindTapButton(slash, () => this.triggerRapierSlash());
+    if (dash) {
+      this.touchCleanups.push(
+        this.input.bindTapButton(dash, () => {
+          if (!this.started || this.over || this.loop.isPaused()) return;
+          this.triggerDashOrPhase();
+        })
+      );
+    }
+    if (slash) {
+      this.touchCleanups.push(
+        this.input.bindTapButton(slash, () => {
+          if (!this.started || this.over || this.loop.isPaused()) return;
+          this.triggerRapierSlash();
+        })
+      );
+    }
     applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
   }
 
@@ -558,6 +625,12 @@ export class AetherClockGame implements IGameInstance {
     this.touchAimHoldTime = 0;
     this.touchAimFireCd = 0;
     this.touchAimFiredOnHold = false;
+    this.lastHpPct = -1;
+    this.lastAmmoPct = -1;
+    this.lastTimerStr = '';
+    this.lastTimerDanger = null;
+    this.minimapFrame = 0;
+    this.minimapDirty = true;
     this.fx.clear();
     this.player = {
       x: 0,
@@ -622,6 +695,7 @@ export class AetherClockGame implements IGameInstance {
   }
 
   private showModal(mode: 'INTRO' | 'COLLAPSE_TIME' | 'COLLAPSE_HP' | 'VICTORY'): void {
+    this.gctx.setTouchControlsVisible(false);
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-modal');
     if (!modal) return;
     const unlockedCount = Object.values(this.progression.seals).filter(Boolean).length;
@@ -668,6 +742,8 @@ export class AetherClockGame implements IGameInstance {
       }
       this.initLoopState();
       this.started = true;
+      if (isMobilePlatform()) this.ensureTouchControlsMounted();
+      this.gctx.setTouchControlsVisible(true);
       this.loop.setPaused(false);
     });
     modal.querySelector('#ac-exit-btn')?.addEventListener('click', () => this.gctx.onExitToMenu());
@@ -691,17 +767,26 @@ export class AetherClockGame implements IGameInstance {
     }
 
     // Mobile / Touch aim with optional Aim Assist & soft auto-lock onto visible engageable foes
+    // Reuses pre-allocated AimCandidate pool (zero per-frame GC allocations)
     const tightBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 24);
-    const candidates: AimCandidate[] = [];
-    for (const e of this.world.enemies) {
+    const candidates = this.aimCandidatesActive;
+    candidates.length = 0;
+    let count = 0;
+    for (let i = 0; i < this.world.enemies.length; i++) {
+      const e = this.world.enemies[i];
       if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, tightBounds)) continue;
       if (!hasLineOfSight(p.x, p.y - 2, e.x, e.y - 4, this.solidWalls)) continue;
-      candidates.push({
-        x: e.x,
-        y: e.y - 4,
-        priority: e.aiState === 'WINDUP' || e.aiState === 'ATTACK' ? 1.3 : e.alerted ? 1.15 : 1.0,
-        radius: e.type === 'automaton' ? 30 : 24,
-      });
+      let slot = this.aimCandidatePool[count];
+      if (!slot) {
+        slot = { x: 0, y: 0, priority: 1, radius: 26 };
+        this.aimCandidatePool[count] = slot;
+      }
+      slot.x = e.x;
+      slot.y = e.y - 4;
+      slot.priority = e.aiState === 'WINDUP' || e.aiState === 'ATTACK' ? 1.3 : e.alerted ? 1.15 : 1.0;
+      slot.radius = e.type === 'automaton' ? 30 : 24;
+      candidates.push(slot);
+      count++;
     }
 
     const manualActive = forceManualStick || this.input.touch.aiming;
@@ -861,9 +946,15 @@ export class AetherClockGame implements IGameInstance {
     if (!this.started || this.over) return;
 
     this.timeLeft = Math.max(0, this.timeLeft - dt);
-    if (this.hudEls.timer) {
-      this.hudEls.timer.textContent = `${this.timeLeft.toFixed(1)}s`;
-      this.hudEls.timer.style.color = this.timeLeft <= 20 ? '#fb7185' : '#fef3c7';
+    const timerStr = `${this.timeLeft.toFixed(1)}s`;
+    if (timerStr !== this.lastTimerStr) {
+      this.lastTimerStr = timerStr;
+      if (this.hudEls.timer) this.hudEls.timer.textContent = timerStr;
+    }
+    const timerDanger = this.timeLeft <= 20;
+    if (timerDanger !== this.lastTimerDanger) {
+      this.lastTimerDanger = timerDanger;
+      if (this.hudEls.timer) this.hudEls.timer.style.color = timerDanger ? '#fb7185' : '#fef3c7';
     }
     if (this.timeLeft <= 0) {
       this.triggerLoopCollapse('TIME');
@@ -901,7 +992,15 @@ export class AetherClockGame implements IGameInstance {
     const keyMoveX =
       (this.input.isDown(this.binds.moveRight) || this.input.isDown('arrowright') ? 1 : 0) -
       (this.input.isDown(this.binds.moveLeft) || this.input.isDown('arrowleft') ? 1 : 0);
-    const stickMoveX = Math.abs(this.input.touch.moveX) > 0.16 ? this.input.touch.moveX : 0;
+    const rawStickX = this.input.touch.moveX;
+    const stickMoveX =
+      this.mountedMoveStyle === 'dpad'
+        ? Math.abs(rawStickX) > 0.25
+          ? Math.sign(rawStickX)
+          : 0
+        : Math.abs(rawStickX) > 0.16
+        ? rawStickX
+        : 0;
     const moveDir = Math.max(-1, Math.min(1, keyMoveX + stickMoveX));
     if (Math.abs(moveDir) > 0.16 && p.dashTimer <= 0) {
       p.facing = moveDir > 0 ? 1 : -1;
@@ -1004,6 +1103,7 @@ export class AetherClockGame implements IGameInstance {
       if (Math.hypot(p.x - s.x, p.y - s.y) < 42) {
         this.progression.seals[s.id] = true;
         this.world.seals.splice(i, 1);
+        this.minimapDirty = true;
         this.updateSealBadges();
         this.camera.addShake(12);
         this.fx.spawnRing(s.x, s.y, 110, s.color, 0.45, 5);
@@ -1248,9 +1348,11 @@ export class AetherClockGame implements IGameInstance {
         }
       }
       if (!remove) {
+        const enemyRect = this.tmpEnemyRect;
         for (let j = this.world.enemies.length - 1; j >= 0; j--) {
           const e = this.world.enemies[j];
-          const enemyRect: Rect = { x: e.x - 24, y: e.y - 28, w: 48, h: 56 };
+          enemyRect.x = e.x - 24;
+          enemyRect.y = e.y - 28;
           if (segmentIntersectsRect(prevX, prevY, b.x, b.y, enemyRect)) {
             if (isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, tightBounds)) {
               this.damageEnemy(e, j, 45);
@@ -1268,8 +1370,16 @@ export class AetherClockGame implements IGameInstance {
     }
 
     this.fx.update(dt);
-    if (this.hudEls.hp) this.hudEls.hp.style.width = `${Math.max(0, (p.hp / p.maxHp) * 100)}%`;
-    if (this.hudEls.ammo) this.hudEls.ammo.style.width = `${(p.shells / p.maxShells) * 100}%`;
+    const hpPct = Math.round(Math.max(0, (p.hp / p.maxHp) * 100) * 2) * 0.5;
+    if (hpPct !== this.lastHpPct) {
+      this.lastHpPct = hpPct;
+      if (this.hudEls.hp) this.hudEls.hp.style.width = `${hpPct}%`;
+    }
+    const ammoPct = Math.round((p.shells / p.maxShells) * 1000) / 10;
+    if (ammoPct !== this.lastAmmoPct) {
+      this.lastAmmoPct = ammoPct;
+      if (this.hudEls.ammo) this.hudEls.ammo.style.width = `${ammoPct}%`;
+    }
   }
 
   private damageEnemy(e: CitadelEnemy, idx: number, dmg: number): void {
@@ -1293,7 +1403,13 @@ export class AetherClockGame implements IGameInstance {
     this.player.invuln = 0.62;
     this.camera.addShake(11);
     this.fx.spawnBurst(this.player.x, this.player.y, '#ef4444', 14, 180);
-    if (this.player.hp <= 0) this.triggerLoopCollapse('HP');
+    if (this.player.hp <= 0) {
+      if (this.hudEls.hp) {
+        this.lastHpPct = 0;
+        this.hudEls.hp.style.width = '0%';
+      }
+      this.triggerLoopCollapse('HP');
+    }
   }
 
   private updateWingBanner(): void {
@@ -1330,7 +1446,21 @@ export class AetherClockGame implements IGameInstance {
     wing.style.padding = compact ? '3px 11px' : '4px 14px';
   }
 
-  private renderRoomDecor(ctx: CanvasRenderingContext2D, rm: Room, nowSec: number): void {
+  private renderRoomDecor(
+    ctx: CanvasRenderingContext2D,
+    rm: Room,
+    bounds: { minX: number; maxX: number; minY: number; maxY: number },
+    nowSec: number,
+    isLowTier: boolean
+  ): void {
+    const visLeft = Math.max(rm.x, bounds.minX);
+    const visRight = Math.min(rm.x + rm.w, bounds.maxX);
+    const visTop = Math.max(rm.y, bounds.minY);
+    const visBottom = Math.min(rm.y + rm.h, bounds.maxY);
+    const visW = visRight - visLeft;
+    const visH = visBottom - visTop;
+    if (visW <= 0 || visH <= 0) return;
+
     const interiorPat = worldArt.getPattern(
       ctx,
       'citadel',
@@ -1339,91 +1469,120 @@ export class AetherClockGame implements IGameInstance {
       1
     );
 
-    // Translucent wing atmospheric glaze lets the 3-layer scaling gothic cathedral parallax
-    // (stained-glass rose windows, spires, rotating clockwork gears, columns) shine through cleanly!
+    // Translucent wing atmospheric glaze clipped strictly to visible bounds so the 3-layer
+    // scaling gothic cathedral parallax shines cleanly through with zero off-screen fill-rate waste.
     ctx.fillStyle = rm.tint;
-    ctx.fillRect(rm.x, rm.y, rm.w, rm.h);
+    ctx.fillRect(visLeft, visTop, visW, visH);
 
-    // Underground Sunken Crypt keeps subtle recessed brick texture across the back wall
+    // Underground Sunken Crypt keeps subtle recessed brick texture across the visible back wall
     if (rm.decor === 'crypt' && interiorPat) {
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
       ctx.globalAlpha = 0.28;
       ctx.fillStyle = interiorPat;
-      ctx.fillRect(rm.x, rm.y, rm.w, rm.h);
-      ctx.restore();
+      ctx.fillRect(visLeft, visTop, visW, visH);
+      ctx.globalAlpha = 1;
     }
 
-    // Recessed brick upper architrave frieze + narrow vertical gothic pilasters between 128px open parallax bays
+    // Recessed brick upper architrave frieze + visible narrow vertical gothic pilasters
+    const friezeVisible = rm.y + 31 >= bounds.minY && rm.y <= bounds.maxY;
+    const pilTop = Math.max(rm.y + 28, bounds.minY);
+    const pilBottom = Math.min(rm.y + rm.h, bounds.maxY);
+    const pilH = pilBottom - pilTop;
+
     if (interiorPat) {
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
       ctx.fillStyle = interiorPat;
       ctx.globalAlpha = 0.72;
-      ctx.fillRect(rm.x, rm.y, rm.w, 28);
-      for (let px = rm.x + 144; px < rm.x + rm.w - 32; px += 160) {
-        ctx.fillRect(px, rm.y + 28, 32, rm.h - 28);
+      if (friezeVisible) {
+        ctx.fillRect(visLeft, rm.y, visW, 28);
       }
-      ctx.restore();
-    } else {
+      if (pilH > 0) {
+        const firstPilIdx = Math.max(0, Math.floor((bounds.minX - (rm.x + 144) - 32) / 160));
+        const maxPilX = Math.min(rm.x + rm.w - 32, bounds.maxX);
+        for (let k = firstPilIdx; ; k++) {
+          const px = rm.x + 144 + k * 160;
+          if (px >= maxPilX) break;
+          if (px + 32 < bounds.minX) continue;
+          ctx.fillRect(px, pilTop, 32, pilH);
+        }
+      }
+      ctx.globalAlpha = 1;
+    } else if (friezeVisible) {
       ctx.fillStyle = 'rgba(16, 13, 28, 0.55)';
-      ctx.fillRect(rm.x, rm.y, rm.w, 28);
+      ctx.fillRect(visLeft, rm.y, visW, 28);
     }
 
-    // Subtle cornice shadow separating architrave from open gothic bays
-    ctx.fillStyle = 'rgba(8, 6, 16, 0.45)';
-    ctx.fillRect(rm.x, rm.y + 28, rm.w, 3);
+    if (friezeVisible) {
+      ctx.fillStyle = 'rgba(8, 6, 16, 0.45)';
+      ctx.fillRect(visLeft, rm.y + 28, visW, 3);
+    }
 
-    // Ribbed Gothic Vault Arches framing the open parallax bays + grounded Pilaster Props
-    let bayIdx = 0;
-    for (let ax = rm.x + 80; ax < rm.x + rm.w - 60; ax += 160, bayIdx++) {
-      // Open gothic vault arch ribs
-      ctx.strokeStyle = 'rgba(186, 178, 224, 0.13)';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(ax - 64, rm.y + rm.h);
-      ctx.lineTo(ax - 64, rm.y + 94);
-      ctx.arc(ax, rm.y + 94, 64, Math.PI, 0);
-      ctx.lineTo(ax + 64, rm.y + rm.h);
-      ctx.stroke();
+    // Strictly frustum-culled gothic bays & grounded pilaster props
+    const firstBay = Math.max(0, Math.floor((bounds.minX - (rm.x + 80) - 96) / 160));
+    const maxBayX = Math.min(rm.x + rm.w - 60, bounds.maxX + 96);
+    const showHighDecor = !isLowTier;
+    const isTallRoom = rm.h > 480;
+    const torchY0 = isTallRoom ? rm.y + 158 : Math.min(rm.y + rm.h - 74, rm.y + 158);
+    const torchY1 = isTallRoom ? Math.round(rm.y + rm.h * 0.52) : -99999;
+    const torchY2 = isTallRoom ? rm.y + rm.h - 148 : -99999;
+    const torchCount = isTallRoom ? 3 : 1;
 
-      // Grounded architectural props mounted on the 32px stone pilaster at px = ax + 64
+    for (let bayIdx = firstBay; ; bayIdx++) {
+      const ax = rm.x + 80 + bayIdx * 160;
+      if (ax >= maxBayX) break;
+      if (ax + 96 < bounds.minX) continue;
+
+      // Decorative vault arch ribs skipped on 'low' performance tier to save stroke tessellation
+      if (showHighDecor) {
+        ctx.strokeStyle = 'rgba(186, 178, 224, 0.13)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(ax - 64, rm.y + rm.h);
+        ctx.lineTo(ax - 64, rm.y + 94);
+        ctx.arc(ax, rm.y + 94, 64, Math.PI, 0);
+        ctx.lineTo(ax + 64, rm.y + rm.h);
+        ctx.stroke();
+      }
+
+      // Grounded architectural props mounted on the 32px stone pilaster at pilasterX = ax + 64
       const pilasterX = ax + 64;
-      if (pilasterX + 32 <= rm.x + rm.w - 8) {
-        // Pilaster capital at arch springing
-        worldArt.drawTile(
-          ctx,
-          'citadel',
-          CITADEL_TILES.PILLAR_TRIM[0],
-          CITADEL_TILES.PILLAR_TRIM[1],
-          pilasterX,
-          rm.y + 78,
-          32,
-          32
-        );
+      if (pilasterX + 32 <= rm.x + rm.w - 8 && pilasterX <= bounds.maxX && pilasterX + 32 >= bounds.minX) {
+        if (showHighDecor) {
+          if (rm.y + 110 >= bounds.minY && rm.y + 78 <= bounds.maxY) {
+            worldArt.drawTile(
+              ctx,
+              'citadel',
+              CITADEL_TILES.PILLAR_TRIM[0],
+              CITADEL_TILES.PILLAR_TRIM[1],
+              pilasterX,
+              rm.y + 78,
+              32,
+              32
+            );
+          }
 
-        // Crimson & gold wall banners on alternating pilasters
-        if ((rm.decor === 'nave' || rm.decor === 'belfry' || rm.decor === 'foundry' || rm.decor === 'observatory') && bayIdx % 2 === 0) {
-          worldArt.drawTile(
-            ctx,
-            'citadel',
-            CITADEL_TILES.WALL_BANNER[0],
-            CITADEL_TILES.WALL_BANNER[1],
-            pilasterX,
-            rm.y + 112,
-            32,
-            38
-          );
+          if (
+            (rm.decor === 'nave' || rm.decor === 'belfry' || rm.decor === 'foundry' || rm.decor === 'observatory') &&
+            bayIdx % 2 === 0 &&
+            rm.y + 150 >= bounds.minY &&
+            rm.y + 112 <= bounds.maxY
+          ) {
+            worldArt.drawTile(
+              ctx,
+              'citadel',
+              CITADEL_TILES.WALL_BANNER[0],
+              CITADEL_TILES.WALL_BANNER[1],
+              pilasterX,
+              rm.y + 112,
+              32,
+              38
+            );
+          }
         }
 
-        // Animated wall torch sconces mounted on pilasters (multi-tier for tall towers like The Belfry)
-        const torchYs =
-          rm.h > 480
-            ? [rm.y + 158, Math.round(rm.y + rm.h * 0.52), rm.y + rm.h - 148]
-            : [Math.min(rm.y + rm.h - 74, rm.y + 158)];
-        for (let ti = 0; ti < torchYs.length; ti++) {
-          const torchY = torchYs[ti];
+        // Animated wall torch sconces (always kept crisp, vertically frustum-culled)
+        for (let ti = 0; ti < torchCount; ti++) {
+          const torchY = ti === 0 ? torchY0 : ti === 1 ? torchY1 : torchY2;
           if (torchY <= rm.y + 68 || torchY >= rm.y + rm.h - 38) continue;
+          if (torchY + 36 < bounds.minY || torchY - 30 > bounds.maxY) continue;
           const seed = bayIdx + ti * 3;
           const flicker = Math.sin(nowSec * 11 + seed * 2.1) * 3;
           const torchTile =
@@ -1436,9 +1595,14 @@ export class AetherClockGame implements IGameInstance {
         }
       }
 
-      // Stained-glass lancet alcoves in Sunken Crypt bays (adds gothic glow underground without hiding parallax above)
-      if (rm.decor === 'crypt' && bayIdx % 2 === 0) {
-        ctx.save();
+      // Stained-glass lancet alcoves in Sunken Crypt bays
+      if (
+        showHighDecor &&
+        rm.decor === 'crypt' &&
+        bayIdx % 2 === 0 &&
+        rm.y + 92 >= bounds.minY &&
+        rm.y + 44 <= bounds.maxY
+      ) {
         ctx.globalAlpha = 0.58;
         worldArt.drawTile(
           ctx,
@@ -1450,17 +1614,23 @@ export class AetherClockGame implements IGameInstance {
           48,
           48
         );
-        ctx.restore();
+        ctx.globalAlpha = 1;
       }
     }
 
-    ctx.font = '900 16px Cinzel, serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(253, 230, 138, 0.22)';
-    ctx.fillText(rm.name, rm.x + rm.w / 2, rm.y + 20);
+    if (friezeVisible) {
+      ctx.font = '900 16px Cinzel, serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(253, 230, 138, 0.22)';
+      ctx.fillText(rm.name, rm.x + rm.w / 2, rm.y + 20);
+    }
   }
 
-  private renderSmelterPit(ctx: CanvasRenderingContext2D, bounds: { minX: number; maxX: number; minY: number; maxY: number }, nowSec: number): void {
+  private renderSmelterPit(
+    ctx: CanvasRenderingContext2D,
+    bounds: { minX: number; maxX: number; minY: number; maxY: number },
+    nowSec: number
+  ): void {
     const pitX = 640;
     const pitY = 176;
     const pitW = 500;
@@ -1469,9 +1639,16 @@ export class AetherClockGame implements IGameInstance {
       return;
     }
 
+    const visLeft = Math.max(pitX, bounds.minX);
+    const visRight = Math.min(pitX + pitW, bounds.maxX);
+    const visTop = Math.max(pitY, bounds.minY);
+    const visBottom = Math.min(pitY + pitH, bounds.maxY);
+    const visW = visRight - visLeft;
+    const visH = visBottom - visTop;
+
     // Translucent ember furnace depth veil + recessed stonework
     ctx.fillStyle = 'rgba(34, 10, 8, 0.52)';
-    ctx.fillRect(pitX, pitY, pitW, pitH);
+    ctx.fillRect(visLeft, visTop, visW, visH);
     const brickPat = worldArt.getPattern(
       ctx,
       'citadel',
@@ -1480,55 +1657,68 @@ export class AetherClockGame implements IGameInstance {
       1
     );
     if (brickPat) {
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
       ctx.globalAlpha = 0.3;
       ctx.fillStyle = brickPat;
-      ctx.fillRect(pitX, pitY, pitW, pitH);
+      ctx.fillRect(visLeft, visTop, visW, visH);
       // Continue the Foundry gothic stone pilasters down into the molten smelter pit (seamless at y=176)
       ctx.globalAlpha = 0.66;
-      for (const px of [664, 824, 984]) {
-        ctx.fillRect(px, pitY, 32, pitH - 32);
+      const pilBottom = Math.min(pitY + pitH - 32, bounds.maxY);
+      const pilH = pilBottom - visTop;
+      if (pilH > 0) {
+        if (696 >= bounds.minX && 664 <= bounds.maxX) ctx.fillRect(664, visTop, 32, pilH);
+        if (856 >= bounds.minX && 824 <= bounds.maxX) ctx.fillRect(824, visTop, 32, pilH);
+        if (1016 >= bounds.minX && 984 <= bounds.maxX) ctx.fillRect(984, visTop, 32, pilH);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Cached rising molten heat shimmer gradient (zero per-frame gradient allocation)
+    if (540 >= bounds.minY && 415 <= bounds.maxY) {
+      if (!this.smelterHeatGrad) {
+        const g = ctx.createLinearGradient(0, 415, 0, 540);
+        g.addColorStop(0, 'rgba(234, 88, 12, 0)');
+        g.addColorStop(0.65, 'rgba(234, 88, 12, 0.36)');
+        g.addColorStop(1, 'rgba(251, 146, 60, 0.82)');
+        this.smelterHeatGrad = g;
+      }
+      ctx.fillStyle = this.smelterHeatGrad;
+      ctx.fillRect(visLeft, 415, visW, 125);
+    }
+
+    // Animated pixel-art bubbling molten lava tiles along pit floor (horizontally culled)
+    const lavaY = 508;
+    if (lavaY + 32 >= bounds.minY && lavaY <= bounds.maxY) {
+      const tileStep = 32;
+      const startCol = Math.max(0, Math.floor((bounds.minX - pitX) / tileStep));
+      const endX = Math.min(pitX + pitW, bounds.maxX + tileStep);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(pitX, lavaY, pitW, 32);
+      ctx.clip();
+      let drewTile = false;
+      for (let colIdx = startCol; ; colIdx++) {
+        const lx = pitX + colIdx * tileStep;
+        if (lx >= endX) break;
+        const frame = Math.floor(nowSec * 4.2 + colIdx * 0.7) % 2 === 0 ? CITADEL_TILES.LAVA_A : CITADEL_TILES.LAVA_B;
+        if (worldArt.drawTile(ctx, 'citadel', frame[0], frame[1], lx, lavaY, tileStep, 32)) {
+          drewTile = true;
+        }
+      }
+      if (!drewTile) {
+        ctx.fillStyle = '#ea580c';
+        ctx.fillRect(visLeft, lavaY, visW, 32);
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(visLeft, lavaY, visW, 5);
       }
       ctx.restore();
     }
-
-    // Rising molten heat shimmer gradient (zero shadowBlur)
-    const heatGrad = ctx.createLinearGradient(0, 415, 0, 540);
-    heatGrad.addColorStop(0, 'rgba(234, 88, 12, 0)');
-    heatGrad.addColorStop(0.65, 'rgba(234, 88, 12, 0.36)');
-    heatGrad.addColorStop(1, 'rgba(251, 146, 60, 0.82)');
-    ctx.fillStyle = heatGrad;
-    ctx.fillRect(pitX, 415, pitW, 125);
-
-    // Animated pixel-art bubbling molten lava tiles along pit floor
-    const lavaY = 508;
-    const tileStep = 32;
-    let colIdx = 0;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(pitX, lavaY, pitW, 32);
-    ctx.clip();
-    let drewTile = false;
-    for (let lx = pitX; lx < pitX + pitW; lx += tileStep, colIdx++) {
-      const frame = Math.floor(nowSec * 4.2 + colIdx * 0.7) % 2 === 0 ? CITADEL_TILES.LAVA_A : CITADEL_TILES.LAVA_B;
-      if (worldArt.drawTile(ctx, 'citadel', frame[0], frame[1], lx, lavaY, tileStep, 32)) {
-        drewTile = true;
-      }
-    }
-    if (!drewTile) {
-      ctx.fillStyle = '#ea580c';
-      ctx.fillRect(pitX, lavaY, pitW, 32);
-      ctx.fillStyle = '#fde047';
-      ctx.fillRect(pitX, lavaY, pitW, 5);
-    }
-    ctx.restore();
 
     // Subtle rising smelter embers
     for (let e = 0; e < 7; e++) {
       const phase = (nowSec * (0.45 + (e % 3) * 0.12) + e * 0.37) % 1;
       const ex = pitX + 35 + ((e * 73) % (pitW - 70)) + Math.sin(nowSec * 3 + e) * 12;
       const ey = 506 - phase * 110;
+      if (ex < bounds.minX || ex > bounds.maxX || ey < bounds.minY || ey > bounds.maxY) continue;
       ctx.fillStyle = `rgba(253, 224, 71, ${(1 - phase) * 0.75})`;
       ctx.fillRect(Math.round(ex), Math.round(ey), 3, 3);
     }
@@ -1540,24 +1730,30 @@ export class AetherClockGame implements IGameInstance {
 
     ctx.save();
     this.camera.applyTransform(ctx, this.viewW, this.viewH);
+    // Batch nearest-neighbor pixel rendering once for the entire world pass
+    ctx.imageSmoothingEnabled = false;
 
     const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160);
+    const isLowTier = performanceProfile.getTier() === 'low';
 
-    // 1. Gothic Wing Chambers, Recessed Brick Walls, Stained Glass, Banners & Torches
+    // 1. Gothic Wing Chambers, Recessed Brick Pilasters, Banners & Animated Torches
     for (const rm of this.world.rooms) {
       if (rm.x + rm.w < bounds.minX || rm.x > bounds.maxX || rm.y + rm.h < bounds.minY || rm.y > bounds.maxY) {
         continue;
       }
-      this.renderRoomDecor(ctx, rm, nowSec);
+      this.renderRoomDecor(ctx, rm, bounds, nowSec, isLowTier);
     }
 
     // 2. Animated Molten Foundry Smelter Pit
     this.renderSmelterPit(ctx, bounds, nowSec);
 
-    // 3. Diegetic Signposts
+    // 3. Diegetic Signposts (frustum culled)
     ctx.font = '800 11px Inter, sans-serif';
     ctx.textAlign = 'center';
     for (const sp of this.world.signposts) {
+      if (sp.x + 140 < bounds.minX || sp.x - 140 > bounds.maxX || sp.y + 24 < bounds.minY || sp.y - 24 > bounds.maxY) {
+        continue;
+      }
       ctx.fillStyle = sp.color;
       ctx.fillText(sp.text, sp.x, sp.y);
     }
@@ -1664,8 +1860,11 @@ export class AetherClockGame implements IGameInstance {
       }
     }
 
-    // 5. Elemental Seals (zero-blur glow halo)
+    // 5. Elemental Seals (frustum culled, zero-blur glow halo)
     for (const s of this.world.seals) {
+      if (s.x + 80 < bounds.minX || s.x - 80 > bounds.maxX || s.y + 60 < bounds.minY || s.y - 60 > bounds.maxY) {
+        continue;
+      }
       const bob = Math.sin(nowSec * 3.5) * 6;
       ctx.save();
       ctx.translate(s.x, s.y + bob);
@@ -1755,7 +1954,12 @@ export class AetherClockGame implements IGameInstance {
     this.fx.render(ctx, bounds);
     ctx.restore();
 
-    this.renderMinimap();
+    const minimapInterval = performanceProfile.getMinimapInterval();
+    if (this.minimapDirty || this.minimapFrame === 0) {
+      this.renderMinimap();
+      this.minimapDirty = false;
+    }
+    this.minimapFrame = (this.minimapFrame + 1) % minimapInterval;
   }
 
   private renderMinimap(): void {
@@ -1802,6 +2006,8 @@ export class AetherClockGame implements IGameInstance {
     this.started = true;
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-modal');
     if (modal) modal.style.display = 'none';
+    if (isMobilePlatform()) this.ensureTouchControlsMounted();
+    this.gctx.setTouchControlsVisible(true);
     this.loop.setPaused(false);
   }
 
@@ -1816,20 +2022,29 @@ export class AetherClockGame implements IGameInstance {
   public refreshSettings(): void {
     this.syncControlsLegend();
     this.syncWingBannerLayout();
-    applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
+    if (this.touchMounted && this.mountedMoveStyle !== settingsStore.getMobileControlStyle()) {
+      this.teardownTouchControls();
+      this.ensureTouchControlsMounted();
+    } else {
+      applyTouchLayoutToRoot(this.gctx.touchRoot, 'aether-clock', this.gctx.hudRoot);
+    }
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
 
   public resize(viewW: number, viewH: number): void {
     this.viewW = viewW;
     this.viewH = viewH;
+    this.minimapDirty = true;
     this.syncWingBannerLayout();
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
 
   public destroy(): void {
     this.loop.stop();
+    this.gctx.setTouchControlsVisible(false);
+    this.teardownTouchControls();
     this.input.destroy();
+    this.smelterHeatGrad = null;
     this.gctx.hudRoot.innerHTML = '';
     this.gctx.touchRoot.innerHTML = '';
   }

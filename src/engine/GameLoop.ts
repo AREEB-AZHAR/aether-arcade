@@ -2,14 +2,18 @@
  * Fixed-timestep 60Hz game loop with:
  * - True requestAnimationFrame halting while paused or tab is hidden (0% idle CPU/GPU)
  * - Automatic visibilitychange suspension & clean delta-time anchor reset
- * - Built-in Bullet-Time dilation & single-frame repaint for settings updates
+ * - Built-in Bullet-Time dilation, single-frame repaint, and frame-time telemetry
  */
+import { performanceProfile } from './PerformanceProfile';
+
 export class GameLoop {
   public static readonly FIXED_DT = 1 / 60;
+  private static readonly WARMUP_FRAMES = 10;
 
   private rafId: number | null = null;
   private lastTime = 0;
   private accumulator = 0;
+  private warmupFrames = GameLoop.WARMUP_FRAMES;
   private running = false;
   private paused = false;
   private hidden = typeof document !== 'undefined' ? document.hidden : false;
@@ -35,6 +39,7 @@ export class GameLoop {
       } else if (this.running && !this.paused) {
         this.lastTime = performance.now();
         this.accumulator = 0;
+        this.warmupFrames = GameLoop.WARMUP_FRAMES;
         this.scheduleFrame();
       }
     };
@@ -61,6 +66,7 @@ export class GameLoop {
     }
     this.lastTime = performance.now();
     this.accumulator = 0;
+    this.warmupFrames = GameLoop.WARMUP_FRAMES;
     this.renderOnce();
     this.scheduleFrame();
   }
@@ -81,6 +87,7 @@ export class GameLoop {
     } else if (this.running && !this.hidden) {
       this.lastTime = performance.now();
       this.accumulator = 0;
+      this.warmupFrames = GameLoop.WARMUP_FRAMES;
       this.scheduleFrame();
     }
   }
@@ -117,8 +124,15 @@ export class GameLoop {
     this.rafId = null;
     if (!this.running || this.paused || this.hidden) return;
 
-    const frameDt = Math.min(0.05, Math.max(0, (now - this.lastTime) / 1000));
+    const rawFrameMs = Math.max(0, now - this.lastTime);
+    const frameDt = Math.min(0.05, rawFrameMs / 1000);
     this.lastTime = now;
+
+    if (this.warmupFrames > 0) {
+      this.warmupFrames--;
+    } else {
+      performanceProfile.recordFrameMs(rawFrameMs);
+    }
 
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - frameDt);

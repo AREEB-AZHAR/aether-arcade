@@ -8,8 +8,9 @@ import {
   type VisibleBounds,
 } from '../../engine/CombatUtils';
 import { GameLoop } from '../../engine/GameLoop';
-import { InputManager } from '../../engine/InputManager';
+import { createMoveControlMarkup, InputManager } from '../../engine/InputManager';
 import { ParticleSystem } from '../../engine/ParticleSystem';
+import { performanceProfile } from '../../engine/PerformanceProfile';
 import {
   angleDiff,
   clamp,
@@ -24,7 +25,12 @@ import { isMobilePlatform } from '../../engine/Platform';
 import { drawKaelen, drawSiegeEnemy, drawTelegraphRing } from '../../engine/SpriteRenderer';
 import { SIEGE_TILES, worldArt } from '../../engine/WorldArt';
 import type { Circle, GameContext, GameMetadata, IGameInstance, Rect } from '../../engine/types';
-import { applyTouchLayoutToRoot, formatKeyLabel, settingsStore } from '../../storage/SettingsStore';
+import {
+  applyTouchLayoutToRoot,
+  formatKeyLabel,
+  settingsStore,
+  type MobileControlStyle,
+} from '../../storage/SettingsStore';
 
 type EnemyAIState = 'CHASE' | 'WINDUP' | 'STRIKE' | 'COOLDOWN';
 
@@ -118,6 +124,27 @@ const PLATEAU_RECTS: readonly Rect[] = [
   { x: -1160, y: -280, w: 2320, h: 750 }, // Main East-West Valley Wing
   { x: -440, y: -1060, w: 880, h: 780 }, // North Causeway & Keep Plateau
 ];
+const CLIFF_SIDE_SHADOW_RECTS: readonly Rect[] = [
+  { x: -1168, y: -280, w: 10, h: 754 },
+  { x: 1158, y: -280, w: 10, h: 754 },
+  { x: -448, y: -1060, w: 10, h: 780 },
+  { x: 438, y: -1060, w: 10, h: 780 },
+];
+const ROAD_SHADOW_RECTS: readonly Rect[] = [
+  { x: -876, y: 34, w: 1752, h: 92 },
+  { x: -46, y: -776, w: 92, h: 1122 },
+  { x: -59, y: 21, w: 118, h: 118 },
+];
+const ROAD_RIM_RECTS: readonly Rect[] = [
+  { x: -872, y: 37, w: 1744, h: 86 },
+  { x: -43, y: -772, w: 86, h: 1114 },
+  { x: -54, y: 26, w: 108, h: 108 },
+];
+const ROAD_COBBLE_RECTS: readonly Rect[] = [
+  { x: -870, y: 39, w: 1740, h: 82 },
+  { x: -41, y: -770, w: 82, h: 1110 },
+  { x: -52, y: 28, w: 104, h: 104 },
+];
 
 export const CHRONO_SIEGE_META: GameMetadata = {
   id: 'chrono-siege',
@@ -164,20 +191,44 @@ export class ChronoSiegeGame implements IGameInstance {
   };
   private treeTrunks: Circle[] = [];
   private touchMounted = false;
+  private touchCleanups: Array<() => void> = [];
+  private mountedMoveStyle: MobileControlStyle | null = null;
   private binds = settingsStore.getAllKeybinds('chrono-siege');
   private hudEls: {
     hp: HTMLElement | null;
     dash: HTMLElement | null;
     legend: HTMLElement | null;
+    boltPill: HTMLElement | null;
+    opTags: Array<HTMLElement | null>;
+    upgLight: HTMLElement | null;
+    upgExp: HTMLElement | null;
+    traps: HTMLElement | null;
     miniCanvas: HTMLCanvasElement | null;
     miniCtx: CanvasRenderingContext2D | null;
   } = {
     hp: null,
     dash: null,
     legend: null,
+    boltPill: null,
+    opTags: [null, null, null],
+    upgLight: null,
+    upgExp: null,
+    traps: null,
     miniCanvas: null,
     miniCtx: null,
   };
+  private lastHpPct = -1;
+  private lastDashPct = -1;
+  private minimapFrameCount = 0;
+  private minimapDirty = true;
+
+  // Reusable zero-GC scratch containers for 60 FPS hot loops
+  private tightBoundsScratch: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private stepBoundsScratch: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private renderBoundsScratch: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private aimCandidatesScratch: AimCandidate[] = [];
+  private boltHitsScratch: Array<{ enemy: SiegeEnemy; projDist: number }> = [];
+  private kaelenOptsScratch = { invuln: 0, rolling: false, moveSpeed: 0 };
 
   private over = false;
   private started = false;
@@ -218,6 +269,8 @@ export class ChronoSiegeGame implements IGameInstance {
   private pendingExplosions: PendingExplosion[] = [];
   private lightningArcs: LightningArc[] = [];
   private lockedTarget: AimCandidate | null = null;
+  private lockedTargetScratch: AimCandidate = { x: 0, y: 0, priority: 1, radius: 18 };
+  private aimCandidatePool: AimCandidate[] = [];
 
   constructor(context: GameContext) {
     this.gctx = context;
@@ -281,9 +334,19 @@ export class ChronoSiegeGame implements IGameInstance {
       hp: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-hp'),
       dash: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-dash'),
       legend: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-legend'),
+      boltPill: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-bolt-pill'),
+      opTags: [
+        this.gctx.hudRoot.querySelector<HTMLElement>('#cs-op-0'),
+        this.gctx.hudRoot.querySelector<HTMLElement>('#cs-op-1'),
+        this.gctx.hudRoot.querySelector<HTMLElement>('#cs-op-2'),
+      ],
+      upgLight: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-upg-light'),
+      upgExp: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-upg-exp'),
+      traps: this.gctx.hudRoot.querySelector<HTMLElement>('#cs-traps'),
       miniCanvas,
       miniCtx: miniCanvas ? miniCanvas.getContext('2d') : null,
     };
+    this.gctx.setTouchControlsVisible(false);
     this.syncControlsLegend();
     applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege', this.gctx.hudRoot);
     if (isMobilePlatform()) {
@@ -291,47 +354,74 @@ export class ChronoSiegeGame implements IGameInstance {
     }
   }
 
+  private teardownTouchControls(): void {
+    for (let i = 0; i < this.touchCleanups.length; i++) {
+      this.touchCleanups[i]();
+    }
+    this.touchCleanups.length = 0;
+  }
+
   public ensureTouchControlsMounted(): void {
-    if (this.touchMounted) {
+    const desiredStyle = settingsStore.getMobileControlStyle();
+    if (this.touchMounted && this.mountedMoveStyle === desiredStyle) {
       applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege', this.gctx.hudRoot);
       return;
     }
+
+    this.teardownTouchControls();
     this.touchMounted = true;
+    this.mountedMoveStyle = desiredStyle;
+
+    const moveMarkup = createMoveControlMarkup(desiredStyle, 'cs-touch-move', 'moveStick');
     this.gctx.touchRoot.innerHTML = `
-      <div id="cs-t-move" data-control-id="moveStick" class="touch-stick"><div class="stick-knob"></div></div>
+      ${moveMarkup}
       <div id="cs-t-aim" data-control-id="aimStick" class="touch-stick aim-stick"><div class="stick-knob"></div></div>
       <button id="cs-t-yank" data-control-id="yank" class="touch-btn round" style="background:linear-gradient(135deg,#d97706,#f59e0b);color:#090d16;border-color:#fef3c7;">YANK</button>
       <button id="cs-t-roll" data-control-id="roll" class="touch-btn round" style="background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">ROLL</button>
       <button id="cs-t-trap" data-control-id="trap" class="touch-btn round" style="border-color:#34d399;">TRAP</button>
     `;
-    const moveStick = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-move');
+    const moveControl = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-touch-move');
     const aimStick = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-aim');
     const yankBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-yank');
     const rollBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-roll');
     const trapBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-trap');
 
-    if (moveStick) this.input.bindVirtualStick(moveStick, 'move');
+    if (moveControl) {
+      this.touchCleanups.push(
+        desiredStyle === 'dpad'
+          ? this.input.bindDirectionalPad(moveControl)
+          : this.input.bindVirtualStick(moveControl, 'move')
+      );
+    }
     if (aimStick) {
-      this.input.bindVirtualStick(aimStick, 'aim', () => {
-        if (this.started && !this.over && !this.loop.isPaused() && this.bolt.state === 'LOADED') {
-          this.fireBolt();
-        }
-      });
+      this.touchCleanups.push(
+        this.input.bindVirtualStick(aimStick, 'aim', () => {
+          if (this.started && !this.over && !this.loop.isPaused() && this.bolt.state === 'LOADED') {
+            this.fireBolt();
+          }
+        })
+      );
     }
     if (yankBtn) {
-      this.input.bindTapButton(yankBtn, () => {
-        if (this.started && !this.over && !this.loop.isPaused()) this.recallBolt();
-      });
+      this.touchCleanups.push(
+        this.input.bindTapButton(yankBtn, () => {
+          if (this.started && !this.over && !this.loop.isPaused()) this.recallBolt();
+        })
+      );
     }
     if (rollBtn) {
-      this.input.bindTapButton(rollBtn, () => {
-        if (this.started && !this.over && !this.loop.isPaused()) this.triggerDash();
-      });
+      this.touchCleanups.push(
+        this.input.bindTapButton(rollBtn, () => {
+          if (this.started && !this.over && !this.loop.isPaused()) this.triggerDash();
+        })
+      );
     }
     if (trapBtn) {
-      this.input.bindTapButton(trapBtn, () => {
-        if (this.started && !this.over && !this.loop.isPaused()) this.placeSpikeTrap();
-      });
+      this.touchCleanups.push(
+        this.input.bindTapButton(trapBtn, () => {
+          if (this.started && !this.over && !this.loop.isPaused()) this.placeSpikeTrap();
+        })
+      );
     }
     applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege', this.gctx.hudRoot);
   }
@@ -615,6 +705,10 @@ export class ChronoSiegeGame implements IGameInstance {
     this.pendingExplosions = [];
     this.lightningArcs = [];
     this.lockedTarget = null;
+    this.lastHpPct = -1;
+    this.lastDashPct = -1;
+    this.minimapFrameCount = 0;
+    this.minimapDirty = true;
     this.fx.clear();
     this.over = false;
     this.elapsed = 0;
@@ -622,9 +716,13 @@ export class ChronoSiegeGame implements IGameInstance {
     this.syncHud();
   }
 
-  private getTightVisibleBounds(): VisibleBounds {
+  private getTightVisibleBounds(out: VisibleBounds = this.tightBoundsScratch): VisibleBounds {
     const raw = this.camera.getVisibleBounds(this.viewW, this.viewH, 24);
-    return { minX: raw.minX, maxX: raw.maxX, minY: raw.minY, maxY: raw.maxY };
+    out.minX = raw.minX;
+    out.maxX = raw.maxX;
+    out.minY = raw.minY;
+    out.maxY = raw.maxY;
+    return out;
   }
 
   private isInsideBounds(x: number, y: number, bounds: VisibleBounds): boolean {
@@ -632,6 +730,7 @@ export class ChronoSiegeGame implements IGameInstance {
   }
 
   private showModal(result?: { won: boolean }): void {
+    this.gctx.setTouchControlsVisible(false);
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#cs-modal');
     if (!modal) return;
     const title = result
@@ -823,8 +922,22 @@ export class ChronoSiegeGame implements IGameInstance {
     this.fx.spawnBurst(this.player.x, this.player.y, '#6ee7b7', 12, 170);
   }
 
+  private syncBars(force = false): void {
+    const p = this.player;
+    const hpPct = Math.round(clamp((p.hp / p.maxHp) * 100, 0, 100) * 2) * 0.5;
+    if (force || hpPct !== this.lastHpPct) {
+      this.lastHpPct = hpPct;
+      if (this.hudEls.hp) this.hudEls.hp.style.width = `${hpPct}%`;
+    }
+    const dashPct = Math.round(clamp((1 - p.dashCd / 1.1) * 100, 0, 100) * 2) * 0.5;
+    if (force || dashPct !== this.lastDashPct) {
+      this.lastDashPct = dashPct;
+      if (this.hudEls.dash) this.hudEls.dash.style.width = `${dashPct}%`;
+    }
+  }
+
   private syncHud(): void {
-    const pill = this.gctx.hudRoot.querySelector<HTMLElement>('#cs-bolt-pill');
+    const pill = this.hudEls.boltPill;
     if (pill) {
       if (this.bolt.state === 'LOADED') {
         pill.textContent = '🏹 TETHER-BOLT LOADED';
@@ -842,7 +955,7 @@ export class ChronoSiegeGame implements IGameInstance {
     }
 
     for (let i = 0; i < 3; i++) {
-      const el = this.gctx.hudRoot.querySelector<HTMLElement>(`#cs-op-${i}`);
+      const el = this.hudEls.opTags[i];
       const lib = this.world.outposts[i].liberated;
       if (el) {
         el.style.background = lib ? '#10b981' : 'rgba(30,41,59,0.75)';
@@ -851,9 +964,9 @@ export class ChronoSiegeGame implements IGameInstance {
       }
     }
 
-    const uLight = this.gctx.hudRoot.querySelector<HTMLElement>('#cs-upg-light');
-    const uExp = this.gctx.hudRoot.querySelector<HTMLElement>('#cs-upg-exp');
-    const traps = this.gctx.hudRoot.querySelector<HTMLElement>('#cs-traps');
+    const uLight = this.hudEls.upgLight;
+    const uExp = this.hudEls.upgExp;
+    const traps = this.hudEls.traps;
     if (uLight) {
       uLight.textContent = this.player.upgrades.lightning ? '⚡ LIGHTNING TETHER (ACTIVE)' : '⚡ LIGHTNING (West Watch)';
       uLight.style.color = this.player.upgrades.lightning ? '#38bdf8' : '#64748b';
@@ -863,12 +976,7 @@ export class ChronoSiegeGame implements IGameInstance {
       uExp.style.color = this.player.upgrades.explosive ? '#fbbf24' : '#64748b';
     }
     if (traps) traps.textContent = String(this.player.traps);
-    if (this.hudEls.hp) {
-      this.hudEls.hp.style.width = `${Math.max(0, (this.player.hp / this.player.maxHp) * 100)}%`;
-    }
-    if (this.hudEls.dash) {
-      this.hudEls.dash.style.width = `${Math.max(0, (1 - this.player.dashCd / 1.1) * 100)}%`;
-    }
+    this.syncBars(true);
   }
 
   private alertNearbyEnemies(cx: number, cy: number, radius = 180): void {
@@ -882,6 +990,21 @@ export class ChronoSiegeGame implements IGameInstance {
         this.fx.spawnText(ally.x, ally.y - ally.r - 22, '!', '#fde047', 1.1);
       }
     }
+  }
+
+  private pushAimCandidate(x: number, y: number, priority: number, radius: number): void {
+    const idx = this.aimCandidatesScratch.length;
+    let c = this.aimCandidatePool[idx];
+    if (!c) {
+      c = { x, y, priority, radius };
+      this.aimCandidatePool[idx] = c;
+    } else {
+      c.x = x;
+      c.y = y;
+      c.priority = priority;
+      c.radius = radius;
+    }
+    this.aimCandidatesScratch.push(c);
   }
 
   private updateAiming(tightBounds: VisibleBounds): void {
@@ -906,7 +1029,8 @@ export class ChronoSiegeGame implements IGameInstance {
     const stickActive = this.input.touch.aiming;
     const stickX = this.input.touch.aimX;
     const stickY = this.input.touch.aimY;
-    const candidates: AimCandidate[] = [];
+    const candidates = this.aimCandidatesScratch;
+    candidates.length = 0;
 
     let hasEngageableEnemy = false;
     for (const e of this.world.enemies) {
@@ -936,7 +1060,7 @@ export class ChronoSiegeGame implements IGameInstance {
         }
       }
 
-      candidates.push({ x: e.x, y: e.y, priority, radius: e.r });
+      this.pushAimCandidate(e.x, e.y, priority, e.r);
     }
 
     // Include visible nearby explosive barrels at lower priority (and on idle auto-lock only if no enemy is locked)
@@ -944,7 +1068,7 @@ export class ChronoSiegeGame implements IGameInstance {
       for (const br of this.world.barrels) {
         if (!this.isInsideBounds(br.x, br.y, tightBounds)) continue;
         if (Math.hypot(br.x - p.x, br.y - p.y) > MAX_BOLT_FLIGHT_DIST) continue;
-        candidates.push({ x: br.x, y: br.y, priority: 0.55, radius: br.r });
+        this.pushAimCandidate(br.x, br.y, 0.55, br.r);
       }
     }
 
@@ -962,7 +1086,15 @@ export class ChronoSiegeGame implements IGameInstance {
     );
     p.aimX = res.aimX;
     p.aimY = res.aimY;
-    this.lockedTarget = res.lockedTarget;
+    if (res.lockedTarget) {
+      this.lockedTargetScratch.x = res.lockedTarget.x;
+      this.lockedTargetScratch.y = res.lockedTarget.y;
+      this.lockedTargetScratch.priority = res.lockedTarget.priority;
+      this.lockedTargetScratch.radius = res.lockedTarget.radius;
+      this.lockedTarget = this.lockedTargetScratch;
+    } else {
+      this.lockedTarget = null;
+    }
   }
 
   private step(dt: number): void {
@@ -992,10 +1124,10 @@ export class ChronoSiegeGame implements IGameInstance {
     resolveCircleObstacles(p, this.world.barrels);
     resolveCircleRects(p, this.world.walls);
 
-    const tightBounds = this.getTightVisibleBounds();
+    const tightBounds = this.getTightVisibleBounds(this.tightBoundsScratch);
     this.updateAiming(tightBounds);
     this.camera.follow(p.x, p.y, p.aimX, p.aimY, 62, dt, 8.0);
-    const stepBounds = this.getTightVisibleBounds();
+    const stepBounds = this.getTightVisibleBounds(this.stepBoundsScratch);
 
     // Update short-lived lightning tether visual arcs
     for (let i = this.lightningArcs.length - 1; i >= 0; i--) {
@@ -1438,6 +1570,7 @@ export class ChronoSiegeGame implements IGameInstance {
           this.fx.spawnText(op.x, op.y - 32, 'NORTH KEEP FREED!', '#34d399', 1.2);
         }
 
+        this.minimapDirty = true;
         this.syncHud();
         if (this.world.outposts.every((o) => o.liberated)) {
           this.endRun(true);
@@ -1447,8 +1580,7 @@ export class ChronoSiegeGame implements IGameInstance {
     }
 
     this.fx.update(dt);
-    if (this.hudEls.hp) this.hudEls.hp.style.width = `${Math.max(0, (p.hp / p.maxHp) * 100)}%`;
-    if (this.hudEls.dash) this.hudEls.dash.style.width = `${Math.max(0, (1 - p.dashCd / 1.1) * 100)}%`;
+    this.syncBars();
   }
 
   private spawnOutOfRangeWard(e: SiegeEnemy): void {
@@ -1477,7 +1609,8 @@ export class ChronoSiegeGame implements IGameInstance {
     }
 
     // 2. Collect enemy hits sorted by travel distance from (x1, y1) so front shields/wards block before piercing
-    const hits: Array<{ enemy: SiegeEnemy; projDist: number }> = [];
+    const hits = this.boltHitsScratch;
+    hits.length = 0;
     const segDx = x2 - x1;
     const segDy = y2 - y1;
     const segLen = Math.hypot(segDx, segDy);
@@ -1595,6 +1728,7 @@ export class ChronoSiegeGame implements IGameInstance {
     this.fx.spawnBurst(e.x, e.y, color, 9, 150);
     if (e.hp <= 0) {
       this.world.enemies.splice(idx, 1);
+      this.minimapDirty = true;
       this.camera.addShake(e.type === 'golem' ? 14 : 7);
       this.fx.spawnBurst(e.x, e.y, '#ef4444', 20, 220);
       if (Math.random() < 0.55) {
@@ -1615,15 +1749,14 @@ export class ChronoSiegeGame implements IGameInstance {
     this.camera.addShake(11);
     this.fx.spawnText(this.player.x, this.player.y - 26, `-${dmg}`, '#fb7185', 1.1);
     this.fx.spawnBurst(this.player.x, this.player.y, '#ef4444', 14, 180);
-    if (this.hudEls.hp) {
-      this.hudEls.hp.style.width = `${Math.max(0, (this.player.hp / this.player.maxHp) * 100)}%`;
-    }
+    this.syncBars();
     if (this.player.hp <= 0) this.endRun(false);
   }
 
   private endRun(won: boolean): void {
     this.over = true;
     this.lockedTarget = null;
+    this.gctx.setTouchControlsVisible(false);
     this.loop.setPaused(true);
     this.gctx.recordRunResult(won, won ? `${this.elapsed.toFixed(1)}s` : undefined, this.elapsed, true);
     this.showModal({ won });
@@ -1699,28 +1832,52 @@ export class ChronoSiegeGame implements IGameInstance {
     }
   }
 
+  private fillClippedRects(
+    ctx: CanvasRenderingContext2D,
+    rects: readonly Rect[],
+    bounds: VisibleBounds
+  ): void {
+    const minX = Math.floor(bounds.minX);
+    const minY = Math.floor(bounds.minY);
+    const maxX = Math.ceil(bounds.maxX);
+    const maxY = Math.ceil(bounds.maxY);
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      const x0 = r.x > minX ? r.x : minX;
+      const y0 = r.y > minY ? r.y : minY;
+      const rx1 = r.x + r.w;
+      const ry1 = r.y + r.h;
+      const x1 = rx1 < maxX ? rx1 : maxX;
+      const y1 = ry1 < maxY ? ry1 : maxY;
+      if (x1 > x0 && y1 > y0) {
+        ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      }
+    }
+  }
+
   private render(nowSec: number): void {
     const ctx = this.gctx.ctx;
+    const lowPerf = performanceProfile.getTier() === 'low';
     drawValleyScreenBackdrop(ctx, this.viewW, this.viewH, this.camera.x, this.camera.y, nowSec);
 
     ctx.save();
     this.camera.applyTransform(ctx, this.viewW, this.viewH);
 
-    const rawBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160);
-    const bounds: VisibleBounds = {
-      minX: rawBounds.minX,
-      maxX: rawBounds.maxX,
-      minY: rawBounds.minY,
-      maxY: rawBounds.maxY,
-    };
-
-    // 1. Highland Bastion Meadow Plateau (leaves surrounding cliff perimeter open to dusk valley parallax!)
-    const meadowPat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.MEADOW_GRASS[0], SIEGE_TILES.MEADOW_GRASS[1], 1);
-    ctx.save();
+    // Batch nearest-neighbor pixel-art state once across the entire world tile/sprite pass
     ctx.imageSmoothingEnabled = false;
-    // Pixel-art stone cliff escarpment face along south overlook + crisp dark drop-shadow rim
+
+    const rawBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 96);
+    const bounds = this.renderBoundsScratch;
+    bounds.minX = rawBounds.minX;
+    bounds.maxX = rawBounds.maxX;
+    bounds.minY = rawBounds.minY;
+    bounds.maxY = rawBounds.maxY;
+
+    // 1. Highland Bastion Meadow Plateau (strictly viewport-clipped for lean mobile fill-rate)
+    const meadowPat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.MEADOW_GRASS[0], SIEGE_TILES.MEADOW_GRASS[1], 1);
     if (494 >= bounds.minY && 470 <= bounds.maxY) {
-      const cx0 = Math.max(-1160, Math.floor(bounds.minX));
+      const cliffSkip = Math.max(0, Math.floor((bounds.minX + 1160) / 32) * 32);
+      const cx0 = -1160 + cliffSkip;
       const cx1 = Math.min(1160, Math.ceil(bounds.maxX));
       if (cx1 > cx0) {
         worldArt.drawTiledWall(ctx, 'siege', cx0, 470, cx1 - cx0, 22, SIEGE_TILES.WALL_BODY, undefined, 32);
@@ -1729,65 +1886,50 @@ export class ChronoSiegeGame implements IGameInstance {
       }
     }
     ctx.fillStyle = 'rgba(4, 10, 8, 0.62)';
-    ctx.fillRect(-1168, -280, 10, 754);
-    ctx.fillRect(1158, -280, 10, 754);
-    ctx.fillRect(-448, -1060, 10, 780);
-    ctx.fillRect(438, -1060, 10, 780);
+    this.fillClippedRects(ctx, CLIFF_SIDE_SHADOW_RECTS, bounds);
     ctx.fillStyle = meadowPat ?? '#122217';
-    for (const pr of PLATEAU_RECTS) {
-      const gx0 = Math.max(pr.x, Math.floor(bounds.minX));
-      const gy0 = Math.max(pr.y, Math.floor(bounds.minY));
-      const gx1 = Math.min(pr.x + pr.w, Math.ceil(bounds.maxX));
-      const gy1 = Math.min(pr.y + pr.h, Math.ceil(bounds.maxY));
-      if (gx1 > gx0 && gy1 > gy0) {
-        ctx.fillRect(gx0, gy0, gx1 - gx0, gy1 - gy0);
-      }
-    }
-    ctx.restore();
+    this.fillClippedRects(ctx, PLATEAU_RECTS, bounds);
 
-    // 2. Pixel-Art Cobblestone Valley Roads
+    // 2. Pixel-Art Cobblestone Valley Roads (strictly viewport-clipped)
     const cobblePat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.COBBLESTONE[0], SIEGE_TILES.COBBLESTONE[1], 1);
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    // Outer stone curb drop-shadow & subtle stone rim drawn beneath cobbles for a seamless crossroads
     ctx.fillStyle = 'rgba(8, 15, 11, 0.65)';
-    ctx.fillRect(-876, 34, 1752, 92);
-    ctx.fillRect(-46, -776, 92, 1122);
-    ctx.fillRect(-59, 21, 118, 118);
+    this.fillClippedRects(ctx, ROAD_SHADOW_RECTS, bounds);
     ctx.fillStyle = 'rgba(148, 163, 184, 0.18)';
-    ctx.fillRect(-872, 37, 1744, 86);
-    ctx.fillRect(-43, -772, 86, 1114);
-    ctx.fillRect(-54, 26, 108, 108);
-    // Cobblestone tile surface
+    this.fillClippedRects(ctx, ROAD_RIM_RECTS, bounds);
     ctx.fillStyle = cobblePat ?? '#1d2b22';
-    ctx.fillRect(-870, 39, 1740, 82);
-    ctx.fillRect(-41, -770, 82, 1110);
-    ctx.fillRect(-52, 28, 104, 104);
-    ctx.restore();
+    this.fillClippedRects(ctx, ROAD_COBBLE_RECTS, bounds);
 
-    // 3. Outpost Flagstone Courtyards & Sanctuaries
+    // 3. Outpost Flagstone Courtyards & Sanctuaries (frustum culled & viewport-clipped)
     const flagstonePat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.FLAGSTONE[0], SIEGE_TILES.FLAGSTONE[1], 1);
     for (const op of this.world.outposts) {
       if (
-        op.x + op.radius + 40 < bounds.minX ||
-        op.x - op.radius - 40 > bounds.maxX ||
-        op.y + op.radius + 40 < bounds.minY ||
-        op.y - op.radius - 40 > bounds.maxY
+        op.x + op.radius + 16 < bounds.minX ||
+        op.x - op.radius - 16 > bounds.maxX ||
+        op.y + op.radius + 16 < bounds.minY ||
+        op.y - op.radius - 16 > bounds.maxY
       ) {
         continue;
       }
 
+      const fx0 = Math.max(op.x - op.radius, Math.floor(bounds.minX));
+      const fy0 = Math.max(op.y - op.radius, Math.floor(bounds.minY));
+      const fx1 = Math.min(op.x + op.radius, Math.ceil(bounds.maxX));
+      const fy1 = Math.min(op.y + op.radius, Math.ceil(bounds.maxY));
+      const fw = fx1 - fx0;
+      const fh = fy1 - fy0;
+
       ctx.save();
       ctx.beginPath();
       ctx.arc(op.x, op.y, op.radius, 0, Math.PI * 2);
-      ctx.save();
-      ctx.clip();
-      ctx.imageSmoothingEnabled = false;
-      ctx.fillStyle = flagstonePat ?? '#1e2924';
-      ctx.fillRect(op.x - op.radius, op.y - op.radius, op.radius * 2, op.radius * 2);
-      ctx.fillStyle = op.liberated ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.08)';
-      ctx.fillRect(op.x - op.radius, op.y - op.radius, op.radius * 2, op.radius * 2);
-      ctx.restore();
+      if (fw > 0 && fh > 0) {
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = flagstonePat ?? '#1e2924';
+        ctx.fillRect(fx0, fy0, fw, fh);
+        ctx.fillStyle = op.liberated ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.08)';
+        ctx.fillRect(fx0, fy0, fw, fh);
+        ctx.restore();
+      }
 
       ctx.strokeStyle = op.liberated ? 'rgba(52, 211, 153, 0.72)' : 'rgba(245, 158, 11, 0.48)';
       ctx.lineWidth = 3;
@@ -1797,13 +1939,15 @@ export class ChronoSiegeGame implements IGameInstance {
       ctx.restore();
     }
 
-    // 4. Decorative Valley Ferns & Ruin Rubble (frustum culled)
-    for (const pr of this.world.props) {
-      if (pr.x + 24 < bounds.minX || pr.x - 24 > bounds.maxX || pr.y + 24 < bounds.minY || pr.y - 24 > bounds.maxY) {
-        continue;
+    // 4. Decorative Valley Ferns & Ruin Rubble (frustum culled; skipped on 'low' tier)
+    if (!lowPerf) {
+      for (const pr of this.world.props) {
+        if (pr.x + 18 < bounds.minX || pr.x - 18 > bounds.maxX || pr.y + 18 < bounds.minY || pr.y - 18 > bounds.maxY) {
+          continue;
+        }
+        const tile = pr.kind === 'rubble' ? SIEGE_TILES.STONE_RUBBLE : SIEGE_TILES.FERN_CLUSTER;
+        worldArt.drawTile(ctx, 'siege', tile[0], tile[1], pr.x - 16, pr.y - 16, 32, 32);
       }
-      const tile = pr.kind === 'rubble' ? SIEGE_TILES.STONE_RUBBLE : SIEGE_TILES.FERN_CLUSTER;
-      worldArt.drawTile(ctx, 'siege', tile[0], tile[1], pr.x - 16, pr.y - 16, 32, 32);
     }
 
     // 5. Armed Spike Traps (pixel-art sprite + status ring)
@@ -1869,10 +2013,12 @@ export class ChronoSiegeGame implements IGameInstance {
         continue;
       }
       const pulse = 0.5 + 0.5 * Math.sin(nowSec * 4.5 + br.x * 0.02);
-      ctx.fillStyle = 'rgba(4, 8, 6, 0.48)';
-      ctx.beginPath();
-      ctx.ellipse(br.x, br.y + 12, 15, 8, 0, 0, Math.PI * 2);
-      ctx.fill();
+      if (!lowPerf) {
+        ctx.fillStyle = 'rgba(4, 8, 6, 0.48)';
+        ctx.beginPath();
+        ctx.ellipse(br.x, br.y + 12, 15, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       ctx.strokeStyle = `rgba(249, 115, 22, ${0.24 + pulse * 0.26})`;
       ctx.lineWidth = 1.6;
@@ -1905,32 +2051,43 @@ export class ChronoSiegeGame implements IGameInstance {
       }
     }
 
-    // 8. Pixel-Art Stone Fortress Walls, Corner Tower Caps & Siege Banners (frustum culled)
+    // 8. Pixel-Art Stone Fortress Walls, Corner Tower Caps & Siege Banners (tightly viewport-clipped & frustum culled)
     for (const w of this.world.walls) {
       if (w.x + w.w < bounds.minX || w.x > bounds.maxX || w.y + w.h < bounds.minY || w.y > bounds.maxY) {
         continue;
       }
+      // Tile-aligned clipping prevents brick texture swimming while avoiding off-screen wall rasterization
+      const leftSkip = Math.max(0, Math.floor((bounds.minX - w.x) / 32) * 32);
+      const topSkip = Math.max(0, Math.floor((bounds.minY - w.y) / 32) * 32);
+      const wx0 = w.x + leftSkip;
+      const wy0 = w.y + topSkip;
+      const wx1 = Math.min(w.x + w.w, Math.ceil(bounds.maxX));
+      const wy1 = Math.min(w.y + w.h, Math.ceil(bounds.maxY));
+      const ww = wx1 - wx0;
+      const wh = wy1 - wy0;
+      if (ww <= 0 || wh <= 0) continue;
+
       ctx.fillStyle = 'rgba(5, 10, 8, 0.58)';
-      ctx.fillRect(w.x + 4, w.y + 6, w.w, w.h);
+      ctx.fillRect(wx0 + 4, wy0 + 6, ww, wh);
 
       const drewWall = worldArt.drawTiledWall(
         ctx,
         'siege',
-        w.x,
-        w.y,
-        w.w,
-        w.h,
+        wx0,
+        wy0,
+        ww,
+        wh,
         SIEGE_TILES.WALL_BODY,
-        SIEGE_TILES.WALL_CAP,
+        topSkip === 0 ? SIEGE_TILES.WALL_CAP : undefined,
         32
       );
       if (!drewWall) {
         ctx.fillStyle = '#1e293b';
-        ctx.fillRect(w.x, w.y, w.w, w.h);
+        ctx.fillRect(wx0, wy0, ww, wh);
       }
       ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
       ctx.lineWidth = 2;
-      ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
+      ctx.strokeRect(wx0 + 0.5, wy0 + 0.5, ww - 1, wh - 1);
     }
 
     for (const ct of this.world.cornerTowers) {
@@ -2008,6 +2165,10 @@ export class ChronoSiegeGame implements IGameInstance {
     }
 
     // 10. Hero: Kaelen
+    const kOpts = this.kaelenOptsScratch;
+    kOpts.invuln = this.player.invuln;
+    kOpts.rolling = this.player.dashTime > 0;
+    kOpts.moveSpeed = Math.hypot(this.player.vx, this.player.vy);
     drawKaelen(
       ctx,
       this.player.x,
@@ -2016,11 +2177,7 @@ export class ChronoSiegeGame implements IGameInstance {
       this.player.aimY,
       this.bolt.state === 'LOADED',
       nowSec,
-      {
-        invuln: this.player.invuln,
-        rolling: this.player.dashTime > 0,
-        moveSpeed: Math.hypot(this.player.vx, this.player.vy),
-      }
+      kOpts
     );
 
     // 11. Glowing Tether Filament, Lightning Tether Arcs & Bolt
@@ -2110,6 +2267,7 @@ export class ChronoSiegeGame implements IGameInstance {
     }
 
     // 13. Crisp Pixel-Art Pine & Ancient Trees (exact circular trunk hitbox preserved)
+    ctx.imageSmoothingEnabled = false;
     for (const tr of this.world.trees) {
       const cullR = tr.r * 1.45;
       if (
@@ -2122,11 +2280,13 @@ export class ChronoSiegeGame implements IGameInstance {
       }
       const sway = Math.sin(nowSec * 1.4 + tr.x * 0.01) * 1.5;
 
-      // Ground contact shadow anchored at trunk hitbox
-      ctx.fillStyle = 'rgba(4, 10, 7, 0.48)';
-      ctx.beginPath();
-      ctx.ellipse(tr.x + 2, tr.y + tr.trunkR * 0.55, tr.r * 0.78, tr.r * 0.42, 0, 0, Math.PI * 2);
-      ctx.fill();
+      // Ground contact shadow anchored at trunk hitbox (skipped on 'low' tier for crisp mobile FPS)
+      if (!lowPerf) {
+        ctx.fillStyle = 'rgba(4, 10, 7, 0.48)';
+        ctx.beginPath();
+        ctx.ellipse(tr.x + 2, tr.y + tr.trunkR * 0.55, tr.r * 0.78, tr.r * 0.42, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       const treeTile = tr.variant === 0 ? SIEGE_TILES.PINE_TREE : SIEGE_TILES.ANCIENT_TREE;
       const drawSize = Math.round(tr.r * 2.35);
@@ -2195,7 +2355,12 @@ export class ChronoSiegeGame implements IGameInstance {
     this.fx.render(ctx, bounds);
     ctx.restore();
 
-    this.drawValleyRadar();
+    const radarInterval = performanceProfile.getMinimapInterval();
+    if (this.minimapDirty || this.minimapFrameCount === 0 || this.minimapFrameCount % radarInterval === 0) {
+      this.drawValleyRadar();
+      this.minimapDirty = false;
+    }
+    this.minimapFrameCount++;
   }
 
   private drawValleyRadar(): void {
@@ -2254,6 +2419,10 @@ export class ChronoSiegeGame implements IGameInstance {
     this.started = true;
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#cs-modal');
     if (modal) modal.style.display = 'none';
+    if (isMobilePlatform()) {
+      this.ensureTouchControlsMounted();
+    }
+    this.gctx.setTouchControlsVisible(true);
     this.loop.setPaused(false);
   }
 
@@ -2267,17 +2436,26 @@ export class ChronoSiegeGame implements IGameInstance {
 
   public refreshSettings(): void {
     this.syncControlsLegend();
-    applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege', this.gctx.hudRoot);
+    if (this.touchMounted && this.mountedMoveStyle !== settingsStore.getMobileControlStyle()) {
+      this.ensureTouchControlsMounted();
+    } else {
+      applyTouchLayoutToRoot(this.gctx.touchRoot, 'chrono-siege', this.gctx.hudRoot);
+    }
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
 
   public resize(viewW: number, viewH: number): void {
     this.viewW = viewW;
     this.viewH = viewH;
+    this.minimapDirty = true;
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
 
   public destroy(): void {
+    this.teardownTouchControls();
+    this.touchMounted = false;
+    this.mountedMoveStyle = null;
+    this.gctx.setTouchControlsVisible(false);
     this.loop.stop();
     this.input.destroy();
     this.gctx.hudRoot.innerHTML = '';

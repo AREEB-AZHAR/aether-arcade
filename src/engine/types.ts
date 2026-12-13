@@ -59,6 +59,7 @@ export interface GameContext {
   touchRoot: HTMLElement;
   onExitToMenu: () => void;
   recordRunResult: (won: boolean, bestLabel?: string, numericValue?: number, lowerIsBetter?: boolean) => void;
+  setTouchControlsVisible: (visible: boolean) => void;
 }
 
 export interface IGameInstance {

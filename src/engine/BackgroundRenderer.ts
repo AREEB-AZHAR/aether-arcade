@@ -1,8 +1,11 @@
 /**
  * Custom Multi-Layer Pixel-Art & Atmospheric Backgrounds for Aether Arcade.
- * Powers the Home/Menu screen and each of the three distinct game worlds.
+ * Optimized for low-to-mid mobile devices: zero per-frame CanvasGradients, cached offscreen
+ * vignettes & Hub sky layers, mobile Hub 30 FPS throttling, and PerformanceProfile gating.
  */
 
+import { performanceProfile } from './PerformanceProfile';
+import { isMobilePlatform } from './Platform';
 import { worldArt } from './WorldArt';
 
 export interface StarMote {
@@ -23,6 +26,36 @@ export interface ClockGear {
   angle: number;
   depth: number;
   color: string;
+}
+
+// Cached static 256x256 dusk vignette canvas for Chrono-Siege (zero per-frame createRadialGradient)
+let valleyVignetteCanvas: HTMLCanvasElement | null = null;
+function getValleyVignetteCanvas(): HTMLCanvasElement | null {
+  if (valleyVignetteCanvas) return valleyVignetteCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const gctx = c.getContext('2d');
+  if (!gctx) return null;
+
+  const grad = gctx.createRadialGradient(
+    size * 0.5,
+    size * 0.5,
+    size * 0.24,
+    size * 0.5,
+    size * 0.5,
+    size * 0.72
+  );
+  grad.addColorStop(0, 'rgba(8, 16, 12, 0.03)');
+  grad.addColorStop(1, 'rgba(5, 10, 8, 0.36)');
+  gctx.fillStyle = grad;
+  gctx.fillRect(0, 0, size, size);
+
+  valleyVignetteCanvas = c;
+  return c;
 }
 
 export function drawClockworkGear(
@@ -88,12 +121,15 @@ export function drawClockworkGear(
 
 /**
  * Custom Animated Hub Background for the Home & Menu Screens:
- * Deep astral twilight sky + drifting nebula blooms + rotating arcane astrolabe rings + floating embers.
+ * Pre-baked static twilight sky + nebula blooms + subtle floor grid on an offscreen canvas
+ * (zero per-frame gradient allocations), DPR capped to 1 & 30 FPS throttled on mobile.
  */
 export class HubBackgroundRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private backdropCanvas: HTMLCanvasElement | null = null;
   private rafId: number | null = null;
+  private lastDrawMs = 0;
   private width = window.innerWidth;
   private height = window.innerHeight;
   private motes: StarMote[] = [];
@@ -107,7 +143,7 @@ export class HubBackgroundRenderer {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const context = canvas.getContext('2d');
+    const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('Failed to acquire 2D context for HubBackground');
     this.ctx = context;
 
@@ -132,7 +168,12 @@ export class HubBackgroundRenderer {
     const render = (now: number) => {
       this.rafId = null;
       if (!this.active || document.hidden) return;
-      this.draw(now / 1000);
+      // Throttle Hub background to ~30 FPS on mobile to preserve battery & UI smoothness
+      const minInterval = isMobilePlatform() ? 33 : 0;
+      if (minInterval === 0 || now - this.lastDrawMs >= minInterval) {
+        this.lastDrawMs = now;
+        this.draw(now / 1000);
+      }
       this.scheduleFrame();
     };
     this.rafId = requestAnimationFrame(render);
@@ -147,11 +188,11 @@ export class HubBackgroundRenderer {
 
   private seedDecor(): void {
     const palette = ['#fbbf24', '#38bdf8', '#34d399', '#c084fc', '#f8fafc'];
-    this.motes = Array.from({ length: 85 }, (_, i) => ({
+    this.motes = Array.from({ length: 72 }, (_, i) => ({
       x: Math.random(),
       y: Math.random(),
-      size: 0.9 + Math.random() * 2.4,
-      alpha: 0.2 + Math.random() * 0.65,
+      size: 1 + Math.random() * 2.2,
+      alpha: 0.22 + Math.random() * 0.62,
       twinkleOffset: Math.random() * Math.PI * 2,
       color: palette[i % palette.length],
     }));
@@ -165,17 +206,69 @@ export class HubBackgroundRenderer {
     ];
   }
 
+  private bakeStaticBackdrop(): void {
+    if (typeof document === 'undefined') return;
+    const w = Math.max(1, Math.round(this.width));
+    const h = Math.max(1, Math.round(this.height));
+
+    if (!this.backdropCanvas) {
+      this.backdropCanvas = document.createElement('canvas');
+    }
+    this.backdropCanvas.width = w;
+    this.backdropCanvas.height = h;
+    const bctx = this.backdropCanvas.getContext('2d', { alpha: false });
+    if (!bctx) return;
+
+    // 1. Deep Twilight Observatory Gradient
+    const sky = bctx.createLinearGradient(0, 0, w * 0.35, h);
+    sky.addColorStop(0, '#070914');
+    sky.addColorStop(0.45, '#111026');
+    sky.addColorStop(1, '#08121a');
+    bctx.fillStyle = sky;
+    bctx.fillRect(0, 0, w, h);
+
+    // 2. Soft Arcane Nebula Clouds (baked once on resize)
+    const drawGlow = (gx: number, gy: number, r: number, color: string) => {
+      const grad = bctx.createRadialGradient(gx, gy, 0, gx, gy, r);
+      grad.addColorStop(0, color);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      bctx.fillStyle = grad;
+      bctx.fillRect(gx - r, gy - r, r * 2, r * 2);
+    };
+    const span = Math.max(w, h);
+    drawGlow(w * 0.22, h * 0.24, span * 0.45, 'rgba(245, 158, 11, 0.09)');
+    drawGlow(w * 0.78, h * 0.3, span * 0.48, 'rgba(56, 189, 248, 0.10)');
+    drawGlow(w * 0.52, h * 0.88, span * 0.42, 'rgba(16, 185, 129, 0.09)');
+
+    // 3. Subtle Perspective Grid Horizon (baked once on resize)
+    bctx.strokeStyle = 'rgba(148, 163, 184, 0.035)';
+    bctx.lineWidth = 1;
+    const gridGap = 64;
+    bctx.beginPath();
+    for (let x = 0; x < w; x += gridGap) {
+      bctx.moveTo(x, 0);
+      bctx.lineTo(x, h);
+    }
+    for (let y = 0; y < h; y += gridGap) {
+      bctx.moveTo(0, y);
+      bctx.lineTo(w, y);
+    }
+    bctx.stroke();
+  }
+
   public resize(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = isMobilePlatform() ? 1 : Math.min(window.devicePixelRatio || 1, 2);
     this.width = window.innerWidth;
     this.height = window.innerHeight;
-    this.canvas.width = this.width * dpr;
-    this.canvas.height = this.height * dpr;
+    this.canvas.width = Math.max(1, Math.floor(this.width * dpr));
+    this.canvas.height = Math.max(1, Math.floor(this.height * dpr));
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.bakeStaticBackdrop();
   }
 
   public start(): void {
     this.active = true;
+    this.lastDrawMs = 0;
     this.scheduleFrame();
   }
 
@@ -186,6 +279,11 @@ export class HubBackgroundRenderer {
 
   public destroy(): void {
     this.stop();
+    if (this.backdropCanvas) {
+      this.backdropCanvas.width = 0;
+      this.backdropCanvas.height = 0;
+      this.backdropCanvas = null;
+    }
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('mousemove', this.onMoveBound);
     document.removeEventListener('visibilitychange', this.onVisBound);
@@ -195,30 +293,19 @@ export class HubBackgroundRenderer {
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
-    const px = (this.pointerX - 0.5) * 32;
-    const py = (this.pointerY - 0.5) * 24;
+    const mobile = isMobilePlatform();
+    const px = mobile ? 0 : (this.pointerX - 0.5) * 32;
+    const py = mobile ? 0 : (this.pointerY - 0.5) * 24;
 
-    // 1. Deep Twilight Observatory Gradient
-    const sky = ctx.createLinearGradient(0, 0, w * 0.35, h);
-    sky.addColorStop(0, '#070914');
-    sky.addColorStop(0.45, '#111026');
-    sky.addColorStop(1, '#08121a');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    // 1. Pre-baked Twilight Sky + Nebula + Grid (1 fast blit, 0 gradients per frame)
+    if (this.backdropCanvas) {
+      ctx.drawImage(this.backdropCanvas, 0, 0, w, h);
+    } else {
+      ctx.fillStyle = '#090b18';
+      ctx.fillRect(0, 0, w, h);
+    }
 
-    // 2. Soft Arcane Nebula Clouds
-    const drawGlow = (gx: number, gy: number, r: number, color: string) => {
-      const grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, r);
-      grad.addColorStop(0, color);
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(gx - r, gy - r, r * 2, r * 2);
-    };
-    drawGlow(w * 0.22 - px * 0.5, h * 0.24 - py * 0.5, Math.max(w, h) * 0.45, 'rgba(245, 158, 11, 0.09)');
-    drawGlow(w * 0.78 - px * 0.4, h * 0.3 - py * 0.4, Math.max(w, h) * 0.48, 'rgba(56, 189, 248, 0.10)');
-    drawGlow(w * 0.52 - px * 0.3, h * 0.88 - py * 0.3, Math.max(w, h) * 0.42, 'rgba(16, 185, 129, 0.09)');
-
-    // 3. Central Arcane Astrolabe Watermark
+    // 2. Central Arcane Astrolabe Watermark
     ctx.save();
     ctx.translate(w * 0.5 - px * 0.25, h * 0.5 - py * 0.25);
     const astroR = Math.min(w, h) * 0.42;
@@ -237,51 +324,37 @@ export class HubBackgroundRenderer {
     ctx.setLineDash([]);
     ctx.restore();
 
-    // 4. Parallax Clockwork Gears
-    for (const g of this.gears) {
+    // 3. Parallax Clockwork Gears (fewer on mobile)
+    const gearCount = mobile ? 2 : this.gears.length;
+    for (let i = 0; i < gearCount; i++) {
+      const g = this.gears[i];
       const gx = g.x * w - px * g.depth;
       const gy = g.y * h - py * g.depth;
       drawClockworkGear(ctx, gx, gy, g.r, g.teeth, g.angle + t * g.speed, g.color);
     }
 
-    // 5. Drifting Starlight & Arcane Motes
-    for (const m of this.motes) {
-      const mx = ((m.x * w + t * 8 * m.size - px * 0.35) % (w + 40) + (w + 40)) % (w + 40) - 20;
-      const my = ((m.y * h - t * 6 * m.size - py * 0.35) % (h + 40) + (h + 40)) % (h + 40) - 20;
+    // 4. Drifting Starlight & Arcane Motes (fast integer fillRect)
+    const moteStep = mobile ? 2 : 1;
+    const wWrap = w + 40;
+    const hWrap = h + 40;
+    for (let i = 0; i < this.motes.length; i += moteStep) {
+      const m = this.motes[i];
+      const mx = (((m.x * w + t * 8 * m.size - px * 0.35) % wWrap) + wWrap) % wWrap - 20;
+      const my = (((m.y * h - t * 6 * m.size - py * 0.35) % hWrap) + hWrap) % hWrap - 20;
       const twinkle = 0.45 + 0.55 * Math.sin(t * 2.2 + m.twinkleOffset);
+      const sz = Math.max(2, Math.round(m.size * 1.5));
       ctx.globalAlpha = m.alpha * twinkle;
       ctx.fillStyle = m.color;
-      ctx.beginPath();
-      ctx.arc(mx, my, m.size, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(Math.round(mx), Math.round(my), sz, sz);
     }
     ctx.globalAlpha = 1;
-
-    // 6. Subtle Perspective Floor Grid Horizon
-    ctx.save();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.035)';
-    ctx.lineWidth = 1;
-    const gridGap = 64;
-    const offset = (t * 14) % gridGap;
-    for (let x = -gridGap; x < w + gridGap; x += gridGap) {
-      ctx.beginPath();
-      ctx.moveTo(x + offset * 0.3, 0);
-      ctx.lineTo(x + offset * 0.3, h);
-      ctx.stroke();
-    }
-    for (let y = -gridGap; y < h + gridGap; y += gridGap) {
-      ctx.beginPath();
-      ctx.moveTo(0, y + offset * 0.3);
-      ctx.lineTo(w, y + offset * 0.3);
-      ctx.stroke();
-    }
-    ctx.restore();
   }
 }
 
 /**
  * Custom Backdrop for Aether-Clock Citadel:
- * Twilit Gothic Cathedral sky, volumetric stained-glass shafts, distant spires, parallax clockwork gears.
+ * Scaling pixel-art gothic cathedral parallax; skips heavy per-frame gradient beams and
+ * vector gear loops on mobile/low-balanced tiers where the handcrafted pixel art shines on its own.
  */
 export function drawCitadelBackdrop(
   ctx: CanvasRenderingContext2D,
@@ -295,39 +368,32 @@ export function drawCitadelBackdrop(
   const drewArt = worldArt.drawScalingParallax(ctx, 'citadel', viewW, viewH, camX, camY, nowSec);
 
   if (!drewArt) {
-    const sky = ctx.createLinearGradient(0, 0, 0, viewH);
-    sky.addColorStop(0, '#090714');
-    sky.addColorStop(0.55, '#151029');
-    sky.addColorStop(1, '#1d1326');
-    ctx.fillStyle = sky;
+    ctx.fillStyle = '#120d22';
     ctx.fillRect(0, 0, viewW, viewH);
   }
 
-  // Volumetric Stained-Glass Moonbeams
-  ctx.save();
-  const beamAlphaAmber = drewArt ? 0.042 : 0.06;
-  const beamAlphaViolet = drewArt ? 0.038 : 0.055;
-  for (let i = 0; i < 4; i++) {
-    const beamX = ((i * 420 - camX * 0.14) % (viewW + 500) + (viewW + 500)) % (viewW + 500) - 200;
-    const grad = ctx.createLinearGradient(beamX, 0, beamX + 180, viewH);
-    grad.addColorStop(
-      0,
-      i % 2 === 0 ? `rgba(251, 191, 36, ${beamAlphaAmber})` : `rgba(168, 85, 247, ${beamAlphaViolet})`
-    );
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
+  // On low tier & mobile balanced, skip expensive vector moonbeam/gear overlays (pixel art already has rose windows & gears!)
+  if (drewArt && !performanceProfile.allowAmbientVectors()) {
+    return;
+  }
+
+  // Lightweight flat translucent moonbeam polygons (zero per-frame createLinearGradient)
+  const wrapSpan = viewW + 500;
+  for (let i = 0; i < 3; i++) {
+    const beamX = (((i * 460 - camX * 0.14) % wrapSpan) + wrapSpan) % wrapSpan - 200;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(251, 191, 36, 0.028)' : 'rgba(168, 85, 247, 0.025)';
     ctx.beginPath();
     ctx.moveTo(beamX, 0);
-    ctx.lineTo(beamX + 120, 0);
-    ctx.lineTo(beamX + 260, viewH);
-    ctx.lineTo(beamX + 90, viewH);
+    ctx.lineTo(beamX + 115, 0);
+    ctx.lineTo(beamX + 245, viewH);
+    ctx.lineTo(beamX + 85, viewH);
     ctx.closePath();
     ctx.fill();
   }
-  ctx.restore();
 
-  // Parallax Brass Clockwork Gears
-  for (const g of gears) {
+  // Parallax Brass Clockwork Gears (desktop high/balanced only)
+  for (let i = 0; i < gears.length; i++) {
+    const g = gears[i];
     const gx = g.x - camX * g.depth + viewW / 2;
     const gy = g.y - camY * g.depth + viewH / 2;
     if (gx + g.r < -80 || gx - g.r > viewW + 80 || gy + g.r < -80 || gy - g.r > viewH + 80) continue;
@@ -339,14 +405,14 @@ export function drawCitadelBackdrop(
       g.teeth,
       g.angle + nowSec * g.speed,
       g.color,
-      drewArt ? 'rgba(217, 119, 6, 0.018)' : 'rgba(217, 119, 6, 0.025)'
+      drewArt ? 'rgba(217, 119, 6, 0.016)' : 'rgba(217, 119, 6, 0.025)'
     );
   }
 }
 
 /**
  * Custom Backdrop for Runeslinger: Shattered Isles:
- * Multi-layer pixel-art astral sky-isles parallax layered with animated twinkling starlight.
+ * Scaling pixel-art astral sky-isles parallax layered with lean bucketed twinkling starlight.
  */
 export function drawArchipelagoBackdrop(
   ctx: CanvasRenderingContext2D,
@@ -360,56 +426,44 @@ export function drawArchipelagoBackdrop(
   const drewArt = worldArt.drawScalingParallax(ctx, 'runeslinger', viewW, viewH, camX, camY, nowSec);
 
   if (!drewArt) {
-    const sky = ctx.createRadialGradient(
-      viewW * 0.5,
-      viewH * 0.45,
-      40,
-      viewW * 0.5,
-      viewH * 0.5,
-      Math.max(viewW, viewH) * 0.85
-    );
-    sky.addColorStop(0, '#0e172c');
-    sky.addColorStop(0.55, '#090f20');
-    sky.addColorStop(1, '#040710');
-    ctx.fillStyle = sky;
+    ctx.fillStyle = '#070c1b';
     ctx.fillRect(0, 0, viewW, viewH);
-
-    // Soft Parallax Nebula Clouds (fallback when art is not yet loaded)
-    const drawNebula = (ox: number, oy: number, r: number, color: string) => {
-      const nx = viewW / 2 + ox - camX * 0.08;
-      const ny = viewH / 2 + oy - camY * 0.08;
-      const grad = ctx.createRadialGradient(nx, ny, 0, nx, ny, r);
-      grad.addColorStop(0, color);
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(nx - r, ny - r, r * 2, r * 2);
-    };
-    drawNebula(-240, -160, 420, 'rgba(56, 189, 248, 0.09)');
-    drawNebula(280, -210, 390, 'rgba(217, 70, 239, 0.08)');
-    drawNebula(90, 220, 440, 'rgba(249, 115, 22, 0.065)');
   }
 
-  // Twinkling Starfield & Sky-Dust Motes
+  // On 'low' tier, bg-runeslinger-far.png already contains crisp pixel constellations — skip extra star pass
+  const tier = performanceProfile.getTier();
+  if (drewArt && tier === 'low') {
+    return;
+  }
+
+  // Lean two-bucket starfield pass (avoids per-star globalAlpha state churn)
   const span = 2200;
-  const starScale = drewArt ? 0.68 : 1;
-  for (const s of stars) {
-    const sx = ((s.x - camX * 0.22) % span + span) % span - 300;
-    const sy = ((s.y - camY * 0.22) % span + span) % span - 300;
+  const step = tier === 'balanced' ? 2 : 1;
+  const alphaBase = drewArt ? 0.55 : 0.85;
+
+  ctx.globalAlpha = alphaBase;
+  let lastColor = '';
+  for (let i = 0; i < stars.length; i += step) {
+    const s = stars[i];
+    const sx = (((s.x - camX * 0.22) % span) + span) % span - 300;
+    const sy = (((s.y - camY * 0.22) % span) + span) % span - 300;
     if (sx < -10 || sx > viewW + 10 || sy < -10 || sy > viewH + 10) continue;
-    const tw = 0.55 + 0.45 * Math.sin(nowSec * 2.4 + s.twinkleOffset);
-    ctx.globalAlpha = s.alpha * tw * starScale;
-    ctx.fillStyle = s.color;
-    const px = Math.round(sx);
-    const py = Math.round(sy);
-    const sz = Math.max(1.5, Math.round(s.size * 1.4));
-    ctx.fillRect(px, py, sz, sz);
+    // Skip dimmer phase half of cycle instead of mutating ctx.globalAlpha per star
+    if (Math.sin(nowSec * 2.2 + s.twinkleOffset) < -0.35) continue;
+    if (s.color !== lastColor) {
+      ctx.fillStyle = s.color;
+      lastColor = s.color;
+    }
+    const sz = Math.max(2, Math.round(s.size * 1.3));
+    ctx.fillRect(Math.round(sx), Math.round(sy), sz, sz);
   }
   ctx.globalAlpha = 1;
 }
 
 /**
  * Custom World Backdrop for Chrono-Siege: The Last Bastion:
- * Scaling multi-layer pixel-art dusk forest valley parallax with subtle vignette & fireflies.
+ * Scaling multi-layer pixel-art dusk forest valley parallax + cached static vignette + lean fireflies.
+ * ZERO per-frame CanvasGradient allocations.
  */
 export function drawValleyScreenBackdrop(
   ctx: CanvasRenderingContext2D,
@@ -422,47 +476,34 @@ export function drawValleyScreenBackdrop(
   const drewArt = worldArt.drawScalingParallax(ctx, 'siege', viewW, viewH, camX, camY, nowSec);
 
   if (!drewArt) {
-    const grad = ctx.createRadialGradient(
-      viewW * 0.5,
-      viewH * 0.5,
-      80,
-      viewW * 0.5,
-      viewH * 0.5,
-      Math.max(viewW, viewH) * 0.78
-    );
-    grad.addColorStop(0, '#132219');
-    grad.addColorStop(1, '#09110c');
-    ctx.fillStyle = grad;
+    ctx.fillStyle = '#0e1a13';
     ctx.fillRect(0, 0, viewW, viewH);
     return;
   }
 
-  // Subtle dusk atmospheric edge vignette so foreground stone walls & actors pop cleanly
-  const vignette = ctx.createRadialGradient(
-    viewW * 0.5,
-    viewH * 0.5,
-    Math.min(viewW, viewH) * 0.26,
-    viewW * 0.5,
-    viewH * 0.5,
-    Math.max(viewW, viewH) * 0.78
-  );
-  vignette.addColorStop(0, 'rgba(8, 16, 12, 0.04)');
-  vignette.addColorStop(1, 'rgba(5, 10, 8, 0.36)');
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, viewW, viewH);
+  const tier = performanceProfile.getTier();
 
-  // Lightweight drifting golden twilight fireflies (zero shadowBlur, zero allocations)
+  // Cached static edge vignette (skipped on 'low' tier; zero per-frame createRadialGradient)
+  if (tier !== 'low') {
+    const vig = getValleyVignetteCanvas();
+    if (vig) {
+      ctx.drawImage(vig, 0, 0, viewW, viewH);
+    }
+  }
+
+  // Lean drifting golden twilight fireflies (single globalAlpha + fillStyle batch)
+  const fireflyCount = performanceProfile.allowAmbientVectors() ? 12 : tier === 'low' ? 4 : 6;
   const wSpan = Math.max(1, viewW + 40);
   const hSpan = Math.max(1, viewH + 40);
   ctx.fillStyle = '#fde68a';
-  for (let i = 0; i < 14; i++) {
+  ctx.globalAlpha = 0.58;
+  for (let i = 0; i < fireflyCount; i++) {
+    if (Math.sin(nowSec * 2.8 + i * 2.3) < -0.25) continue;
     const seedX = (i * 197.3) % wSpan;
     const seedY = (i * 113.7) % hSpan;
     const fx = (((seedX - camX * 0.16 + nowSec * (8 + (i % 4) * 3)) % wSpan) + wSpan) % wSpan - 20;
     const fy =
       (((seedY - camY * 0.12 + Math.sin(nowSec * 1.4 + i * 1.7) * 14) % hSpan) + hSpan) % hSpan - 20;
-    const pulse = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(nowSec * 3.1 + i * 2.3));
-    ctx.globalAlpha = pulse;
     ctx.fillRect(Math.round(fx), Math.round(fy), 2, 2);
   }
   ctx.globalAlpha = 1;

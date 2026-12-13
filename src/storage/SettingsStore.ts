@@ -1,6 +1,9 @@
+import { performanceProfile, type GraphicsQualityMode } from '../engine/PerformanceProfile';
 import { isMobilePlatform } from '../engine/Platform';
 
 export type GameId = 'runeslinger' | 'aether-clock' | 'chrono-siege';
+export type MobileControlStyle = 'joystick' | 'dpad';
+export type { GraphicsQualityMode };
 
 export interface KeybindDefinition {
   action: string;
@@ -79,10 +82,14 @@ export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
 interface StoredSettings {
   showEnemyRange: boolean;
   aimAssist: boolean;
+  graphicsQuality: GraphicsQualityMode;
+  mobileControlStyle: MobileControlStyle;
   touchOpacity: number;
   keybinds: Partial<Record<GameId, Record<string, string>>>;
   touchLayouts: Partial<Record<GameId, Record<string, TouchControlPlacement>>>;
 }
+
+const VALID_QUALITY_MODES: readonly GraphicsQualityMode[] = ['auto', 'low', 'balanced', 'high'];
 
 const SETTINGS_KEY = 'aether_arcade_settings_v1';
 
@@ -111,14 +118,22 @@ class SettingsStore {
 
   constructor() {
     this.state = this.load();
+    performanceProfile.syncFromSetting(this.state.graphicsQuality);
   }
 
   private load(): StoredSettings {
+    const defaults: StoredSettings = {
+      showEnemyRange: true,
+      aimAssist: true,
+      graphicsQuality: 'auto',
+      mobileControlStyle: 'joystick',
+      touchOpacity: 0.86,
+      keybinds: {},
+      touchLayouts: {},
+    };
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
-      if (!raw) {
-        return { showEnemyRange: true, aimAssist: true, touchOpacity: 0.86, keybinds: {}, touchLayouts: {} };
-      }
+      if (!raw) return defaults;
       const parsed = JSON.parse(raw) as Partial<StoredSettings>;
       const touchLayouts = { ...(parsed.touchLayouts ?? {}) };
       const acLayout = touchLayouts['aether-clock'];
@@ -126,15 +141,23 @@ class SettingsStore {
       if (acLayout && ('left' in acLayout || 'right' in acLayout || 'shoot' in acLayout || 'drop' in acLayout)) {
         delete touchLayouts['aether-clock'];
       }
+      const graphicsQuality =
+        parsed.graphicsQuality && VALID_QUALITY_MODES.includes(parsed.graphicsQuality)
+          ? parsed.graphicsQuality
+          : 'auto';
+      const mobileControlStyle: MobileControlStyle =
+        parsed.mobileControlStyle === 'dpad' ? 'dpad' : 'joystick';
       return {
         showEnemyRange: parsed.showEnemyRange !== false,
         aimAssist: parsed.aimAssist !== false,
+        graphicsQuality,
+        mobileControlStyle,
         touchOpacity: typeof parsed.touchOpacity === 'number' ? parsed.touchOpacity : 0.86,
         keybinds: parsed.keybinds ?? {},
         touchLayouts,
       };
     } catch {
-      return { showEnemyRange: true, aimAssist: true, touchOpacity: 0.86, keybinds: {}, touchLayouts: {} };
+      return defaults;
     }
   }
 
@@ -169,6 +192,27 @@ class SettingsStore {
   public setAimAssist(enabled: boolean): void {
     if (this.state.aimAssist === enabled) return;
     this.state.aimAssist = enabled;
+    this.persist();
+  }
+
+  public getGraphicsQuality(): GraphicsQualityMode {
+    return this.state.graphicsQuality;
+  }
+
+  public setGraphicsQuality(mode: GraphicsQualityMode): void {
+    if (this.state.graphicsQuality === mode) return;
+    this.state.graphicsQuality = mode;
+    performanceProfile.syncFromSetting(mode);
+    this.persist();
+  }
+
+  public getMobileControlStyle(): MobileControlStyle {
+    return this.state.mobileControlStyle;
+  }
+
+  public setMobileControlStyle(style: MobileControlStyle): void {
+    if (this.state.mobileControlStyle === style) return;
+    this.state.mobileControlStyle = style;
     this.persist();
   }
 

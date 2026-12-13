@@ -1,6 +1,9 @@
 package com.aetherarcade.platform;
 
 import android.os.Bundle;
+import android.view.View;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -10,7 +13,20 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        configureWebViewHardwareAcceleration();
         enableImmersiveFullscreen();
+    }
+
+    private void configureWebViewHardwareAcceleration() {
+        if (getBridge() == null) return;
+        WebView webView = getBridge().getWebView();
+        if (webView == null) return;
+
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        WebSettings settings = webView.getSettings();
+        if (settings != null) {
+            settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        }
     }
 
     @Override

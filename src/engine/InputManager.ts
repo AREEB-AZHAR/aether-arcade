@@ -1,14 +1,53 @@
 /**
- * Unified Cross-Platform Input Manager (Keyboard, Mouse, Touch Twin-Sticks, Gamepad).
- * Cleanly attaches/detaches per active game session so no listeners ever leak between games.
+ * Unified Cross-Platform Input Manager (Keyboard, Mouse, Touch Twin-Sticks, D-Pad, Gamepad).
+ * Cleanly attaches/detaches per active game session and returns per-control unbinders so
+ * live Joystick <-> D-Pad switching never leaks duplicate listeners.
  */
+
+import { snap8Direction } from './CombatUtils';
+
+/**
+ * Shared HTML markup for the classic 8-way tactile Arcane-Clockwork D-Pad widget.
+ * Reuses `data-control-id="moveStick"` so TouchLayoutEditor drags & resizes it seamlessly.
+ */
+export function createMovePadMarkup(
+  id: string,
+  controlId = 'moveStick',
+  label = 'Directional Pad'
+): string {
+  return `<div id="${id}" data-control-id="${controlId}" class="touch-dpad" role="group" aria-label="${label}">
+    <span class="dpad-arm dpad-up" aria-hidden="true">▲</span>
+    <span class="dpad-arm dpad-down" aria-hidden="true">▼</span>
+    <span class="dpad-arm dpad-left" aria-hidden="true">◀</span>
+    <span class="dpad-arm dpad-right" aria-hidden="true">▶</span>
+    <span class="dpad-center" aria-hidden="true"></span>
+  </div>`;
+}
+
+/**
+ * Convenience helper rendering either the virtual thumbstick OR the classic D-Pad
+ * based on the user's `settingsStore.getMobileControlStyle()` preference.
+ */
+export function createMoveControlMarkup(
+  style: 'joystick' | 'dpad',
+  id: string,
+  controlId = 'moveStick',
+  label?: string
+): string {
+  if (style === 'dpad') {
+    return createMovePadMarkup(id, controlId, label ?? 'Directional Pad');
+  }
+  const labelSpan = label ? `<span class="stick-label">${label}</span>` : '';
+  return `<div id="${id}" data-control-id="${controlId}" class="touch-stick"><div class="stick-knob"></div>${labelSpan}</div>`;
+}
+
 export class InputManager {
   public keys: Record<string, boolean> = {};
   public mouse = { x: 0, y: 0, leftDown: false, rightDown: false, active: false };
   public touch = { moveX: 0, moveY: 0, aimX: 0, aimY: 0, aiming: false };
 
   private canvas: HTMLCanvasElement;
-  private cleanups: Array<() => void> = [];
+  private cleanups = new Set<() => void>();
   private keyDownHandlers: Array<(key: string, ev: KeyboardEvent) => void> = [];
   private keyUpHandlers: Array<(key: string, ev: KeyboardEvent) => void> = [];
   private mouseDownHandlers: Array<(button: number, ev: MouseEvent) => void> = [];
@@ -25,9 +64,14 @@ export class InputManager {
     type: string,
     handler: EventListenerOrEventListenerObject,
     options?: AddEventListenerOptions
-  ): void {
+  ): () => void {
     target.addEventListener(type, handler, options);
-    this.cleanups.push(() => target.removeEventListener(type, handler, options));
+    const cleanup = () => {
+      target.removeEventListener(type, handler, options);
+      this.cleanups.delete(cleanup);
+    };
+    this.cleanups.add(cleanup);
+    return cleanup;
   }
 
   private attachCoreListeners(): void {
@@ -78,6 +122,9 @@ export class InputManager {
       this.keys = {};
       this.mouse.leftDown = false;
       this.mouse.rightDown = false;
+      this.touch.moveX = 0;
+      this.touch.moveY = 0;
+      this.touch.aiming = false;
     });
   }
 
@@ -127,11 +174,15 @@ export class InputManager {
     return { x: mx, y: my };
   }
 
+  /**
+   * Binds a virtual analog thumbstick ('move' or 'aim').
+   * Returns a clean unbind callback so live control-style changes never leak listeners.
+   */
   public bindVirtualStick(
     el: HTMLElement,
     mode: 'move' | 'aim',
     onReleaseAim?: () => void
-  ): void {
+  ): () => void {
     let sx = 0;
     let sy = 0;
     let tid: number | null = null;
@@ -161,61 +212,225 @@ export class InputManager {
       }
     };
 
-    this.addListener(
-      el,
-      'touchstart',
-      (e) => {
-        if (el.dataset.editing === 'true') return;
-        const te = e as TouchEvent;
-        te.preventDefault();
-        const t = te.changedTouches[0];
-        tid = t.identifier;
-        const r = el.getBoundingClientRect();
-        sx = r.left + r.width / 2;
-        sy = r.top + r.height / 2;
-        el.classList.add('active');
-        updateStick(t.clientX, t.clientY);
-      },
-      { passive: false }
+    const resetStick = () => {
+      tid = null;
+      el.classList.remove('active');
+      if (knob) knob.style.transform = 'translate(0px, 0px)';
+      if (mode === 'move') {
+        this.touch.moveX = 0;
+        this.touch.moveY = 0;
+      } else {
+        this.touch.aiming = false;
+      }
+    };
+
+    const unsubs: Array<() => void> = [];
+
+    unsubs.push(
+      this.addListener(
+        el,
+        'touchstart',
+        (e) => {
+          if (el.dataset.editing === 'true') return;
+          const te = e as TouchEvent;
+          te.preventDefault();
+          const t = te.changedTouches[0];
+          tid = t.identifier;
+          const r = el.getBoundingClientRect();
+          sx = r.left + r.width / 2;
+          sy = r.top + r.height / 2;
+          el.classList.add('active');
+          updateStick(t.clientX, t.clientY);
+        },
+        { passive: false }
+      )
     );
 
-    this.addListener(
-      el,
-      'touchmove',
-      (e) => {
-        if (el.dataset.editing === 'true') return;
-        const te = e as TouchEvent;
-        te.preventDefault();
-        for (const t of Array.from(te.changedTouches)) {
-          if (t.identifier === tid) updateStick(t.clientX, t.clientY);
-        }
-      },
-      { passive: false }
+    unsubs.push(
+      this.addListener(
+        el,
+        'touchmove',
+        (e) => {
+          if (el.dataset.editing === 'true') return;
+          const te = e as TouchEvent;
+          te.preventDefault();
+          for (const t of Array.from(te.changedTouches)) {
+            if (t.identifier === tid) updateStick(t.clientX, t.clientY);
+          }
+        },
+        { passive: false }
+      )
     );
 
     const end = (e: Event) => {
       const te = e as TouchEvent;
       for (const t of Array.from(te.changedTouches)) {
         if (t.identifier === tid) {
-          tid = null;
-          el.classList.remove('active');
-          if (knob) knob.style.transform = 'translate(0px, 0px)';
-          if (mode === 'move') {
-            this.touch.moveX = 0;
-            this.touch.moveY = 0;
-          } else {
-            this.touch.aiming = false;
+          resetStick();
+          if (mode === 'aim') {
             onReleaseAim?.();
           }
         }
       }
     };
 
-    this.addListener(el, 'touchend', end);
-    this.addListener(el, 'touchcancel', end);
+    unsubs.push(this.addListener(el, 'touchend', end));
+    unsubs.push(this.addListener(el, 'touchcancel', end));
+
+    return () => {
+      if (tid !== null) resetStick();
+      for (const fn of unsubs) fn();
+    };
   }
 
-  public bindHoldButton(el: HTMLElement, onStateChange: (held: boolean) => void): void {
+  /**
+   * Binds a classic 8-way tactile D-Pad widget (`.touch-dpad`) with smooth thumb-sliding
+   * across all 4 directional arms and diagonals. Respects `dataset.editing === 'true'` and
+   * returns a clean unbind function.
+   */
+  public bindDirectionalPad(padEl: HTMLElement): () => void {
+    let cx = 0;
+    let cy = 0;
+    let deadzone = 10;
+    let activeTouchId: number | null = null;
+    let activePointerId: number | null = null;
+
+    const upArm = padEl.querySelector<HTMLElement>('.dpad-up');
+    const downArm = padEl.querySelector<HTMLElement>('.dpad-down');
+    const leftArm = padEl.querySelector<HTMLElement>('.dpad-left');
+    const rightArm = padEl.querySelector<HTMLElement>('.dpad-right');
+
+    const syncArms = (mx: number, my: number) => {
+      upArm?.classList.toggle('pressed', my < -0.25);
+      downArm?.classList.toggle('pressed', my > 0.25);
+      leftArm?.classList.toggle('pressed', mx < -0.25);
+      rightArm?.classList.toggle('pressed', mx > 0.25);
+    };
+
+    const updateFromClient = (clientX: number, clientY: number) => {
+      const dx = clientX - cx;
+      const dy = clientY - cy;
+      if (Math.hypot(dx, dy) < deadzone) {
+        this.touch.moveX = 0;
+        this.touch.moveY = 0;
+        syncArms(0, 0);
+        return;
+      }
+      const dir = snap8Direction(dx, dy);
+      this.touch.moveX = dir.x;
+      this.touch.moveY = dir.y;
+      syncArms(dir.x, dir.y);
+    };
+
+    const resetPad = () => {
+      activeTouchId = null;
+      activePointerId = null;
+      padEl.classList.remove('active');
+      this.touch.moveX = 0;
+      this.touch.moveY = 0;
+      syncArms(0, 0);
+    };
+
+    const measureCenter = () => {
+      const r = padEl.getBoundingClientRect();
+      cx = r.left + r.width / 2;
+      cy = r.top + r.height / 2;
+      deadzone = Math.max(8, Math.min(r.width, r.height) * 0.11);
+    };
+
+    const unsubs: Array<() => void> = [];
+
+    // Multi-touch events (native Android WebView & mobile browsers)
+    unsubs.push(
+      this.addListener(
+        padEl,
+        'touchstart',
+        (e) => {
+          if (padEl.dataset.editing === 'true') return;
+          const te = e as TouchEvent;
+          te.preventDefault();
+          const t = te.changedTouches[0];
+          if (!t) return;
+          activeTouchId = t.identifier;
+          measureCenter();
+          padEl.classList.add('active');
+          updateFromClient(t.clientX, t.clientY);
+        },
+        { passive: false }
+      )
+    );
+
+    unsubs.push(
+      this.addListener(
+        padEl,
+        'touchmove',
+        (e) => {
+          if (padEl.dataset.editing === 'true') return;
+          const te = e as TouchEvent;
+          te.preventDefault();
+          for (const t of Array.from(te.changedTouches)) {
+            if (t.identifier === activeTouchId) {
+              updateFromClient(t.clientX, t.clientY);
+            }
+          }
+        },
+        { passive: false }
+      )
+    );
+
+    const onTouchEnd = (e: Event) => {
+      const te = e as TouchEvent;
+      for (const t of Array.from(te.changedTouches)) {
+        if (t.identifier === activeTouchId) {
+          resetPad();
+        }
+      }
+    };
+    unsubs.push(this.addListener(padEl, 'touchend', onTouchEnd));
+    unsubs.push(this.addListener(padEl, 'touchcancel', onTouchEnd));
+
+    // Non-touch pointer fallback (mouse/stylus testing in emulators without double-firing on touch)
+    unsubs.push(
+      this.addListener(padEl, 'pointerdown', (e) => {
+        const pe = e as PointerEvent;
+        if (pe.pointerType === 'touch' || padEl.dataset.editing === 'true') return;
+        pe.preventDefault();
+        activePointerId = pe.pointerId;
+        padEl.setPointerCapture?.(pe.pointerId);
+        measureCenter();
+        padEl.classList.add('active');
+        updateFromClient(pe.clientX, pe.clientY);
+      })
+    );
+
+    unsubs.push(
+      this.addListener(padEl, 'pointermove', (e) => {
+        const pe = e as PointerEvent;
+        if (pe.pointerType === 'touch' || pe.pointerId !== activePointerId) return;
+        if (padEl.dataset.editing === 'true') return;
+        pe.preventDefault();
+        updateFromClient(pe.clientX, pe.clientY);
+      })
+    );
+
+    const onPointerEnd = (e: Event) => {
+      const pe = e as PointerEvent;
+      if (pe.pointerType === 'touch' || pe.pointerId !== activePointerId) return;
+      if (padEl.hasPointerCapture?.(pe.pointerId)) {
+        padEl.releasePointerCapture(pe.pointerId);
+      }
+      resetPad();
+    };
+    unsubs.push(this.addListener(padEl, 'pointerup', onPointerEnd));
+    unsubs.push(this.addListener(padEl, 'pointercancel', onPointerEnd));
+
+    return () => {
+      if (activeTouchId !== null || activePointerId !== null) resetPad();
+      for (const fn of unsubs) fn();
+    };
+  }
+
+  public bindHoldButton(el: HTMLElement, onStateChange: (held: boolean) => void): () => void {
     const start = (e: Event) => {
       if (el.dataset.editing === 'true') return;
       e.preventDefault();
@@ -228,15 +443,20 @@ export class InputManager {
       onStateChange(false);
       el.classList.remove('pressed');
     };
-    this.addListener(el, 'touchstart', start, { passive: false });
-    this.addListener(el, 'touchend', stop, { passive: false });
-    this.addListener(el, 'touchcancel', stop, { passive: false });
-    this.addListener(el, 'pointerdown', start);
-    this.addListener(el, 'pointerup', stop);
-    this.addListener(el, 'pointerleave', stop);
+    const unsubs = [
+      this.addListener(el, 'touchstart', start, { passive: false }),
+      this.addListener(el, 'touchend', stop, { passive: false }),
+      this.addListener(el, 'touchcancel', stop, { passive: false }),
+      this.addListener(el, 'pointerdown', start),
+      this.addListener(el, 'pointerup', stop),
+      this.addListener(el, 'pointerleave', stop),
+    ];
+    return () => {
+      for (const fn of unsubs) fn();
+    };
   }
 
-  public bindTapButton(el: HTMLElement, onTap: () => void): void {
+  public bindTapButton(el: HTMLElement, onTap: () => void): () => void {
     const fire = (e: Event) => {
       if (el.dataset.editing === 'true') return;
       e.preventDefault();
@@ -244,13 +464,18 @@ export class InputManager {
       onTap();
       setTimeout(() => el.classList.remove('pressed'), 120);
     };
-    this.addListener(el, 'touchstart', fire, { passive: false });
-    this.addListener(el, 'mousedown', fire);
+    const unsubs = [
+      this.addListener(el, 'touchstart', fire, { passive: false }),
+      this.addListener(el, 'mousedown', fire),
+    ];
+    return () => {
+      for (const fn of unsubs) fn();
+    };
   }
 
   public destroy(): void {
-    for (const fn of this.cleanups) fn();
-    this.cleanups.length = 0;
+    for (const fn of Array.from(this.cleanups)) fn();
+    this.cleanups.clear();
     this.keyDownHandlers.length = 0;
     this.keyUpHandlers.length = 0;
     this.mouseDownHandlers.length = 0;
