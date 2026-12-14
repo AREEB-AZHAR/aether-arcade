@@ -16,12 +16,14 @@ import { isMobilePlatform } from '../../engine/Platform';
 import { drawCitadelEnemy, drawSeraphina } from '../../engine/SpriteRenderer';
 import type { GameContext, GameMetadata, IGameInstance, Platform, Rect } from '../../engine/types';
 import { CITADEL_TILES, worldArt } from '../../engine/WorldArt';
+import { formatDurationMs } from '../../firebase/LeaderboardService';
 import {
   applyTouchLayoutToRoot,
   formatKeyLabel,
   settingsStore,
   type MobileControlStyle,
 } from '../../storage/SettingsStore';
+import { runVictorySequence } from '../../ui/VictoryOverlay';
 
 interface Room {
   x: number;
@@ -142,8 +144,11 @@ export class AetherClockGame implements IGameInstance {
   private enemyOrbs: EnemyOrb[] = [];
   private solidWalls: Rect[] = [];
   private timeLeft = 120;
+  private totalRunElapsed = 0;
   private over = false;
   private started = false;
+  private victorySlowMo = false;
+  private victoryCleanup: (() => void) | null = null;
   private gateWarnCd = 0;
   private simTick = 0;
   private touchMounted = false;
@@ -615,6 +620,9 @@ export class AetherClockGame implements IGameInstance {
   }
 
   private initLoopState(): void {
+    this.victoryCleanup?.();
+    this.victoryCleanup = null;
+    this.victorySlowMo = false;
     this.buildWorld();
     this.timeLeft = 120;
     this.over = false;
@@ -739,7 +747,11 @@ export class AetherClockGame implements IGameInstance {
       modal.style.display = 'none';
       if (mode === 'VICTORY') {
         this.progression = { loopCount: 1, seals: { dash: false, wall: false, phase: false, kronos: false } };
+        this.totalRunElapsed = 0;
+      } else if (mode === 'INTRO') {
+        this.totalRunElapsed = 0;
       }
+      this.loop.resetEffects();
       this.initLoopState();
       this.started = true;
       if (isMobilePlatform()) this.ensureTouchControlsMounted();
@@ -936,15 +948,51 @@ export class AetherClockGame implements IGameInstance {
   }
 
   private triggerVictory(): void {
+    if (this.over) return;
     this.over = true;
-    this.loop.setPaused(true);
-    this.gctx.recordRunResult(true, `${this.progression.loopCount} loop(s)`, this.progression.loopCount, true);
-    this.showModal('VICTORY');
+    this.victorySlowMo = true;
+    const elapsedMs = Math.max(3000, Math.round(this.totalRunElapsed * 1000));
+    this.gctx.recordRunResult(true, formatDurationMs(elapsedMs), this.totalRunElapsed, true);
+
+    // Dramatic golden Chrono-Seal victory shockwaves & particle bursts for the 2.4s slow-mo showcase
+    const px = this.player.x;
+    const py = this.player.y;
+    this.camera.addShake(16);
+    this.fx.spawnRing(px, py, 165, '#fbbf24', 0.65, 6);
+    this.fx.spawnRing(px, py, 115, '#c084fc', 0.52, 4);
+    this.fx.spawnRing(px, py, 75, '#fef08a', 0.42, 3);
+    this.fx.spawnBurst(px, py, '#fbbf24', 36, 310);
+    this.fx.spawnBurst(px, py, '#fef08a', 26, 220);
+    this.fx.spawnBurst(px, py, '#c084fc', 20, 250);
+    this.fx.spawnText(px, py - 52, 'AETHER-CLOCK STABILIZED!', '#fde047', 1.25);
+
+    this.victoryCleanup?.();
+    this.victoryCleanup = runVictorySequence({
+      gameId: 'aether-clock',
+      realmTitle: 'Aether-Clock Citadel',
+      accentColor: '#fbbf24',
+      elapsedMs,
+      subtitle: `Apex Chrono-Seal claimed in ${this.progression.loopCount} loop(s) (${this.timeLeft.toFixed(1)}s left on clock)`,
+      loop: this.loop,
+      setTouchVisible: (v) => this.gctx.setTouchControlsVisible(v),
+      onPlayAgain: () => {
+        this.progression = { loopCount: 1, seals: { dash: false, wall: false, phase: false, kronos: false } };
+        this.totalRunElapsed = 0;
+        this.restart();
+      },
+      onExitToMenu: () => this.gctx.onExitToMenu(),
+    });
   }
 
   private step(dt: number): void {
+    if (this.victorySlowMo) {
+      this.fx.update(dt);
+      this.camera.follow(this.player.x, this.player.y - 20, 0, 0, 0, dt, 5.0);
+      return;
+    }
     if (!this.started || this.over) return;
 
+    this.totalRunElapsed += dt;
     this.timeLeft = Math.max(0, this.timeLeft - dt);
     const timerStr = `${this.timeLeft.toFixed(1)}s`;
     if (timerStr !== this.lastTimerStr) {
@@ -2002,6 +2050,11 @@ export class AetherClockGame implements IGameInstance {
   }
 
   public restart(): void {
+    this.victoryCleanup?.();
+    this.victoryCleanup = null;
+    this.victorySlowMo = false;
+    this.totalRunElapsed = 0;
+    this.loop.resetEffects();
     this.initLoopState();
     this.started = true;
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#ac-modal');
@@ -2040,6 +2093,9 @@ export class AetherClockGame implements IGameInstance {
   }
 
   public destroy(): void {
+    this.victoryCleanup?.();
+    this.victoryCleanup = null;
+    this.victorySlowMo = false;
     this.loop.stop();
     this.gctx.setTouchControlsVisible(false);
     this.teardownTouchControls();

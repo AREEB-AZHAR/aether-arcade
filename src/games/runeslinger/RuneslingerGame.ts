@@ -16,12 +16,14 @@ import { isMobilePlatform } from '../../engine/Platform';
 import { drawRuneslingerEnemy, drawVaelen } from '../../engine/SpriteRenderer';
 import type { Circle, GameContext, GameMetadata, IGameInstance } from '../../engine/types';
 import { RUNESLINGER_TILES, worldArt, type TileCoord } from '../../engine/WorldArt';
+import { formatDurationMs } from '../../firebase/LeaderboardService';
 import {
   applyTouchLayoutToRoot,
   formatKeyLabel,
   settingsStore,
   type MobileControlStyle,
 } from '../../storage/SettingsStore';
+import { runVictorySequence } from '../../ui/VictoryOverlay';
 
 type ElementKey = 'FIRE' | 'FROST' | 'ARC' | 'STONE';
 
@@ -211,6 +213,8 @@ export class RuneslingerGame implements IGameInstance {
   private shrinesDestroyed = 0;
   private over = false;
   private started = false;
+  private victorySlowMo = false;
+  private victoryCleanup: (() => void) | null = null;
   private runElapsed = 0;
   private touchMounted = false;
   private mountedMoveStyle: MobileControlStyle | null = null;
@@ -877,6 +881,7 @@ export class RuneslingerGame implements IGameInstance {
     this.fx.clear();
     this.shrinesDestroyed = 0;
     this.over = false;
+    this.victorySlowMo = false;
     this.runElapsed = 0;
     this.outOfRangeTextCd = 0;
     this.bossBridgeUnlockFlash = 0;
@@ -1091,6 +1096,13 @@ export class RuneslingerGame implements IGameInstance {
   }
 
   private step(dt: number, rawDt: number): void {
+    if (this.victorySlowMo) {
+      this.fx.update(dt);
+      this.camera.follow(this.player.x, this.player.y, 0, 0, 0, dt, 5.0);
+      this.camera.x = clamp(this.camera.x, this.worldBounds.minX, this.worldBounds.maxX);
+      this.camera.y = clamp(this.camera.y, this.worldBounds.minY, this.worldBounds.maxY);
+      return;
+    }
     if (!this.started || this.over) return;
     this.runElapsed += rawDt;
     this.outOfRangeTextCd = Math.max(0, this.outOfRangeTextCd - rawDt);
@@ -1587,7 +1599,8 @@ export class RuneslingerGame implements IGameInstance {
         }
         this.updateObjectiveHud();
       } else if (e.type === 'BOSS') {
-        this.endRun(true);
+        this.world.islands[e.islandId].cleared = true;
+        this.endRun(true, e.x, e.y);
       }
     }
   }
@@ -1600,13 +1613,49 @@ export class RuneslingerGame implements IGameInstance {
     if (this.player.hp <= 0) this.endRun(false);
   }
 
-  private endRun(won: boolean): void {
+  private endRun(won: boolean, victoryX?: number, victoryY?: number): void {
     this.over = true;
     this.lockedEnemy = null;
-    this.gctx.setTouchControlsVisible(false);
-    this.loop.setPaused(true);
-    this.gctx.recordRunResult(won, won ? `${this.runElapsed.toFixed(1)}s` : undefined, this.runElapsed, true);
-    this.showIntroModal({ won });
+    this.lastSlowMoVisible = false;
+    if (this.hudEls.slowmo) this.hudEls.slowmo.style.opacity = '0';
+
+    if (!won) {
+      this.victorySlowMo = false;
+      this.gctx.setTouchControlsVisible(false);
+      this.loop.setPaused(true);
+      this.gctx.recordRunResult(false, undefined, this.runElapsed, true);
+      this.showIntroModal({ won: false });
+      return;
+    }
+
+    this.victorySlowMo = true;
+    this.projectiles.length = 0;
+    const elapsedMs = Math.max(3000, Math.round(this.runElapsed * 1000));
+    this.gctx.recordRunResult(true, formatDurationMs(elapsedMs), this.runElapsed, true);
+
+    // Triumphant boss-defeat showcase bursts & shockwave rings for the 2.4s slow-motion finale
+    const bx = victoryX ?? this.player.x;
+    const by = victoryY ?? this.player.y;
+    this.camera.addShake(18);
+    this.fx.spawnRing(bx, by, 210, '#fbbf24', 0.72, 6);
+    this.fx.spawnRing(bx, by, 145, '#38bdf8', 0.56, 4);
+    this.fx.spawnBurst(bx, by, '#fbbf24', 36, 320);
+    this.fx.spawnBurst(bx, by, '#38bdf8', 28, 260);
+    this.fx.spawnRing(this.player.x, this.player.y, 130, '#34d399', 0.6, 4);
+    this.fx.spawnBurst(this.player.x, this.player.y, '#fef08a', 20, 210);
+
+    this.victoryCleanup?.();
+    this.victoryCleanup = runVictorySequence({
+      gameId: 'runeslinger',
+      realmTitle: 'Runeslinger: Shattered Isles',
+      accentColor: '#38bdf8',
+      elapsedMs,
+      subtitle: 'The Arch-Runesmith has fallen and the Shattered Isles are free!',
+      loop: this.loop,
+      setTouchVisible: (v) => this.gctx.setTouchControlsVisible(v),
+      onPlayAgain: () => this.restart(),
+      onExitToMenu: () => this.gctx.onExitToMenu(),
+    });
   }
 
   private syncBars(): void {
@@ -2192,6 +2241,9 @@ export class RuneslingerGame implements IGameInstance {
   }
 
   public restart(): void {
+    this.victoryCleanup?.();
+    this.victoryCleanup = null;
+    this.victorySlowMo = false;
     this.seedWorld();
     this.started = true;
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#rs-modal');
@@ -2200,6 +2252,7 @@ export class RuneslingerGame implements IGameInstance {
       this.ensureTouchControlsMounted();
     }
     this.gctx.setTouchControlsVisible(true);
+    this.loop.resetEffects();
     this.loop.setPaused(false);
   }
 
@@ -2230,6 +2283,9 @@ export class RuneslingerGame implements IGameInstance {
   }
 
   public destroy(): void {
+    this.victoryCleanup?.();
+    this.victoryCleanup = null;
+    this.victorySlowMo = false;
     this.loop.stop();
     this.gctx.setTouchControlsVisible(false);
     this.clearTouchControlBindings();

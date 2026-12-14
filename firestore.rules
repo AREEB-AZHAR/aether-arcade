@@ -1,0 +1,191 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: /leaderboards/{gameId}/entries/{uid}
+    //   Parent path /leaderboards/{gameId} acts as a virtual namespace
+    //   restricted to the allowlisted game IDs below (the parent document
+    //   itself is not readable or writable).
+    // Document ID: {uid} (Firebase Auth UID of the owning player)
+    // Allowed {gameId} values: 'runeslinger', 'aether-clock', 'chrono-siege'
+    // Privacy / PII Policy:
+    //   This collection is publicly readable for global leaderboards and
+    //   rank counting via getCountFromServer(). It MUST ONLY store non-PII
+    //   arcade handle and run timing data — never email, phone, address,
+    //   or private user settings.
+    //
+    // Fields (exact schema — all required, no extraneous fields allowed):
+    //   - uid: string (required, immutable, 1..128 chars)
+    //       Must equal request.auth.uid and match the {uid} document ID.
+    //   - playerName: string (required, 2..20 chars, trimmed, safe display chars)
+    //       Public arcade handle. No leading/trailing whitespace, no control
+    //       characters, no HTML delimiters, must include >= 1 letter or digit.
+    //   - gameId: string (required, immutable)
+    //       Must equal the {gameId} path parameter and be in the allowlist.
+    //   - bestTimeMs: int (required, 3000..3600000, monotonic non-increasing)
+    //       Fastest completion time in milliseconds (3s to 60m).
+    //       On update, new value must be <= existing resource.data.bestTimeMs.
+    //   - runsCompleted: int (required, 1..1000 on create, 1..100000 overall)
+    //       Total completed runs for this game.
+    //       On update, must stay unchanged (e.g. rename) or increment by +1.
+    //   - updatedAt: timestamp (required, == request.time)
+    //       Must be set with Firestore serverTimestamp().
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated Firebase Auth user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path-scoped document
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user owns the existing document via its uid field
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    // Verify uid field is present and matches the authenticated caller on create
+    function uidUnchanged() {
+      return 'uid' in request.resource.data &&
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Verify uid field is present and unchanged from the existing document on update
+    function uidNotModified() {
+      return 'uid' in request.resource.data &&
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate all required fields exist in the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate no extraneous fields exist in the resulting document
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate immutable fields are not modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate gameId is one of the registered Aether Arcade games
+    function isValidGameId(gameId) {
+      return gameId is string &&
+        gameId in ['runeslinger', 'aether-clock', 'chrono-siege'];
+    }
+
+    // Validate playerName is trimmed, 2..20 chars, contains >= 1 letter/digit,
+    // and uses only safe display characters (blocks control chars, invisible
+    // Unicode format/bidi chars, and HTML/quote delimiters [<>&"'`\])
+    function isValidPlayerName(name) {
+      return name is string &&
+        name.size() >= 2 &&
+        name.size() <= 20 &&
+        name.trim() == name &&
+        name.matches('^[\\p{L}\\p{N} _.!#()\\[\\]{}+=@$%^*:;,?/~|-]{2,20}$') &&
+        name.matches('.*[\\p{L}\\p{N}].*');
+    }
+
+    // Validate timestamp was populated by Firestore serverTimestamp()
+    function isServerTimestamp(ts) {
+      return ts is timestamp && ts == request.time;
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidLeaderboardEntry(data, gameId, uid) {
+      let exactFields = [
+        'uid',
+        'playerName',
+        'gameId',
+        'bestTimeMs',
+        'runsCompleted',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(exactFields) &&
+        hasRequiredFields(exactFields) &&
+        isValidGameId(gameId) &&
+        data.uid is string &&
+        data.uid.size() > 0 &&
+        data.uid.size() <= 128 &&
+        data.uid == request.auth.uid &&
+        data.uid == uid &&
+        isValidPlayerName(data.playerName) &&
+        data.gameId is string &&
+        data.gameId == gameId &&
+        data.bestTimeMs is int &&
+        data.bestTimeMs >= 3000 &&
+        data.bestTimeMs <= 3600000 &&
+        data.runsCompleted is int &&
+        data.runsCompleted >= 1 &&
+        data.runsCompleted <= 100000 &&
+        isServerTimestamp(data.updatedAt);
+    }
+
+    // Allow offline players syncing a first cloud record up to 1000 local runs
+    function isValidLeaderboardCreate(data) {
+      return data.runsCompleted >= 1 &&
+        data.runsCompleted <= 1000;
+    }
+
+    // Enforce immutable identity/game fields, monotonic bestTimeMs (lower is
+    // better), and bounded runsCompleted progression (0 or +1 per update)
+    function isValidLeaderboardUpdate(newData, oldData) {
+      return areImmutableFieldsUnchanged(['uid', 'gameId']) &&
+        oldData.bestTimeMs is int &&
+        newData.bestTimeMs <= oldData.bestTimeMs &&
+        oldData.runsCompleted is int &&
+        newData.runsCompleted >= oldData.runsCompleted &&
+        newData.runsCompleted <= oldData.runsCompleted + 1;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /leaderboards/{gameId}/entries/{uid} {
+      // Explicitly public read for leaderboard browsing and getCountFromServer()
+      // rank counting, scoped strictly to allowlisted game IDs.
+      allow read: if isValidGameId(gameId);
+
+      allow create: if isOwner(uid) &&
+        uidUnchanged() &&
+        isValidLeaderboardEntry(request.resource.data, gameId, uid) &&
+        isValidLeaderboardCreate(request.resource.data);
+
+      allow update: if isOwner(uid) &&
+        isDocOwner() &&
+        uidNotModified() &&
+        isValidLeaderboardEntry(request.resource.data, gameId, uid) &&
+        isValidLeaderboardUpdate(request.resource.data, resource.data);
+
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // Default Deny
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

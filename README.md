@@ -1,14 +1,22 @@
 # Aether Arcade — Unified Cross-Platform Game Platform
 
-**One unified codebase. One reusable game engine (`AetherEngine`). Three handcrafted realms playable across Web, Windows, and Android.**
+**One unified codebase. One reusable game engine (`AetherEngine`). Three handcrafted realms playable across Web, Windows, and Android — with live global speedrun leaderboards powered by Firebase.**
 
-![Aether Arcade Home Screen](docs/screenshots/home-screen.png)
+**Play Live on Firebase Hosting:** **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** · **Current Release:** `v1.4.0`
+
+![Aether Arcade Minimalist Home Screen](docs/screenshots/home-screen.png)
 
 ---
 
 ## Overview & How It Runs
 
-**Aether Arcade** powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher where each game runs on its own dedicated HTML page with a full-bleed gameplay loading screen, custom animated parallax backgrounds, sculpted UI buttons, illustrated heroes, a pixel-art enemy tileset, and platform-aware desktop + mobile controls.
+**Aether Arcade** (`v1.4.0`) powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher hosted live at **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)**. Each realm runs on its own dedicated HTML page with a full-bleed gameplay loading screen, handcrafted pixel-art parallax worlds & tile atlases, an animated enemy tileset, sculpted UI controls, platform-aware desktop + mobile inputs, a two-phase slow-motion Victory & FLIP rank-up celebration, and real-time Cloud Firestore leaderboards shared across Web and Android.
+
+### Cloud Leaderboards, Minimalist Hub & Victory Experience (`v1.4.0`)
+- **Cloud Firestore Leaderboard & Anonymous Auth (`src/firebase/LeaderboardService.ts`, `src/firebase/firebaseConfig.ts`, `firestore.rules`, `firestore.indexes.json`)** — Shared live between the Firebase Hosting web app and the Android APK. Signs players in transparently via Firebase Anonymous Auth, records each realm's fastest stage completion time (`bestTimeMs` ascending, `leaderboards/{gameId}/entries/{uid}`), computes exact global rank via `getCountFromServer()`, enforces monotonic best-time & schema validation in `firestore.rules`, and falls back gracefully to local cache when offline.
+- **Minimalist Main Menu & Player Game ID (`HomeScreen.ts`, `PlayerNameModal.ts`, `SettingsModal.ts`, `version.ts`)** — Focused entry menu featuring **`▶ Play`**, **`🏆 Leaderboard`**, **`⚙ Settings`**, a subtle player Game ID pill, and a corner version badge (`v1.4.0`). New players pick or randomize their arcade handle once in the startup **Choose Your Game ID** modal (and can rename it anytime in **Settings**), eliminating name-input clutter on game-end modals.
+- **Dedicated Global Realm Leaderboard Tab (`LeaderboardScreen.ts`)** — Hub screen with realm tabs (**Runeslinger**, **Aether-Clock Citadel**, **Chrono-Siege**), live cloud standings, top-3 podium badges, current player highlight, and personal best summary card.
+- **Two-Phase Slow-Motion Victory & FLIP Rank-Up Sequence (`VictoryOverlay.ts`, `public/assets/victory-conquered.png`)** — Winning any realm triggers a **2.4s 20% slow-motion** celebration (`triggerSlowMo(2.4, 0.2)`) showcasing the handcrafted nearest-neighbor pixel-art **CONQUERED** crest over the live battlefield, followed by the Victory modal displaying total completion time, personal best status, exact global cloud rank, and a smooth **FLIP** (`First -> Last -> Invert -> Play`) moving-up-the-leaderboard animation listing surpassed rivals.
 
 ### Shared Engine Architecture (`src/engine/` — `AetherEngine`)
 - **`PerformanceProfile.ts`** — Adaptive mobile & desktop quality manager (`Auto` | `Performance` | `Balanced` | `High`) with hardware detection, a zero-allocation 90-frame rolling frame-time monitor that steps down cleanly if average frame time exceeds `22ms` (`< 45 FPS`), dynamic canvas DPR caps (`1.0x` on Performance, `1.25x` on mobile Balanced, `1.5x` on desktop Balanced, `<= 2.0x` on High), parallax layer budgets, particle scaling, and ~`10–20 Hz` minimap cadence intervals.
@@ -53,6 +61,16 @@ All 10 monster archetypes across the three games animate from a single `128×320
 
 ## Screenshots
 
+### Minimalist Main Menu & Global Realm Leaderboards (`v1.4.0`)
+| Minimalist Home Screen (`▶ Play` · `🏆 Leaderboard` · `⚙ Settings`) | Global Realm Leaderboards (Cloud Firestore) |
+| :---: | :---: |
+| ![Minimalist Home Screen](docs/screenshots/home-screen.png) | ![Global Realm Leaderboards](docs/screenshots/leaderboard-screen.png) |
+
+### Two-Phase Slow-Motion Victory & FLIP Rank-Up Sequence (`v1.4.0`)
+| Phase 1 — Pixel-Art CONQUERED Crest (20% Slow-Mo Battlefield) | Phase 2 — Completion Time, Cloud Rank & FLIP Rank-Up |
+| :---: | :---: |
+| ![CONQUERED Slow-Motion Banner](docs/screenshots/victory-conquered.png) | ![Victory Modal FLIP Rank-Up](docs/screenshots/victory-rankup.png) |
+
 ### Flexible Fixed-Card Game Menu (Desktop 3-Column & Mobile 1-Column)
 | Desktop (1280×800 — 3 Columns) | Mobile (390×844 — 1 Column) |
 | :---: | :---: |
@@ -83,13 +101,17 @@ All 10 monster archetypes across the three games animate from a single `128×320
 
 ```text
 aether-arcade/
-├── index.html                        # Home & Game Menu Hub
+├── index.html                        # Minimalist Home, Leaderboard & Realm Menu Hub
 ├── runeslinger.html                  # Standalone page: Runeslinger
 ├── aether-clock.html                 # Standalone page: Aether-Clock Citadel
 ├── chrono-siege.html                 # Standalone page: Chrono-Siege
+├── firebase.json                     # Firebase Hosting (aether-arcade-realms), Firestore & Auth config
+├── firestore.rules                   # Strict owner-scoped monotonic leaderboard security rules
+├── firestore.indexes.json            # Composite index (bestTimeMs ASC, updatedAt ASC)
+├── .firebaserc                       # Firebase project alias (gravipop-mobile)
 ├── docs/
 │   ├── GAME_DESIGN_BIBLE.md          # Complete design & 3D upgrade blueprint
-│   └── screenshots/                  # Verified UI, loading, tileset & gameplay screenshots
+│   └── screenshots/                  # Verified UI, leaderboard, victory, tileset & gameplay screenshots
 ├── public/
 │   ├── assets/
 │   │   ├── bg-runeslinger-{far,mid,near}.png  # 320x180 seamless astral parallax layers
@@ -101,6 +123,7 @@ aether-arcade/
 │   │   ├── world-art.json                     # Manifest indexing all 12 world PNGs & 48 named tiles
 │   │   ├── enemies-tileset.png                # 128x320 pixel-art enemy sprite sheet (10x4 @ 32x32)
 │   │   ├── enemies-tileset.json               # Sprite atlas metadata
+│   │   ├── victory-conquered.png              # 320x112 handcrafted pixel-art CONQUERED crest banner
 │   │   ├── loading-runeslinger.png            # Full-bleed loading artwork for Runeslinger
 │   │   ├── loading-aether-clock.png           # Full-bleed loading artwork for Aether-Clock Citadel
 │   │   └── loading-chrono-siege.png           # Full-bleed loading artwork for Chrono-Siege
@@ -108,12 +131,17 @@ aether-arcade/
 │   └── manifest.webmanifest                   # Web app manifest
 ├── scripts/
 │   ├── build-enemy-tileset.mjs                # Reproducible pixel-art enemy tileset generator
-│   └── build-world-art.mjs                    # Reproducible pixel-art parallax & tile atlas compiler
+│   ├── build-world-art.mjs                    # Reproducible pixel-art parallax & tile atlas compiler
+│   └── build-victory-banner.mjs               # Reproducible pixel-art CONQUERED crest generator
 ├── src/
+│   ├── version.ts                             # App release version constant (v1.4.0)
+│   ├── firebase/
+│   │   ├── firebaseConfig.ts                  # Firebase Web SDK config + VITE_FIREBASE_* env overrides
+│   │   └── LeaderboardService.ts              # Anonymous Auth, Firestore standings, rank count & cache
 │   ├── engine/                                # Shared reusable AetherEngine
 │   │   ├── types.ts                           # IGameInstance, GameMetadata & GameContext primitives
 │   │   ├── PerformanceProfile.ts              # Adaptive mobile/desktop quality tiers, DPR & frame monitor
-│   │   ├── GameLoop.ts                        # Fixed 60Hz loop, Bullet-Time & frame-time telemetry
+│   │   ├── GameLoop.ts                        # Fixed 60Hz loop, Bullet-Time, Slow-Mo & frame telemetry
 │   │   ├── Camera.ts                          # Aim-Lead, 720p virtual scaling & shake
 │   │   ├── InputManager.ts                    # Keyboard, Mouse, Gamepad, Twin-Sticks & 8-way D-Pad
 │   │   ├── Platform.ts                        # Startup Desktop vs. Mobile detection
@@ -135,18 +163,21 @@ aether-arcade/
 │   │   ├── aether-clock/             # Aether-Clock Citadel
 │   │   └── chrono-siege/             # Chrono-Siege: The Last Bastion
 │   ├── ui/
-│   │   ├── HomeScreen.ts             # Hero landing screen
+│   │   ├── HomeScreen.ts             # Minimalist Main Menu (Play, Leaderboard, Settings + version)
+│   │   ├── LeaderboardScreen.ts      # Dedicated Global Realm Leaderboard Hub tab
+│   │   ├── PlayerNameModal.ts        # First-launch Player Game ID setup modal
+│   │   ├── VictoryOverlay.ts         # Two-phase slow-mo CONQUERED banner & FLIP rank-up modal
 │   │   ├── MenuScreen.ts             # Flexible fixed-card game library grid
 │   │   ├── LoadingScreen.ts          # Full-bleed gameplay image loading screen
-│   │   ├── SettingsModal.ts          # Detection range toggle & per-game keybind editor
+│   │   ├── SettingsModal.ts          # Player Game ID editor, graphics, controls & keybinds
 │   │   ├── TouchLayoutEditor.ts      # Drag-and-drop HUD, minimap & touch customizer
 │   │   ├── CardArtwork.ts            # Visibility-gated live canvas card previews
 │   │   ├── GameShell.ts              # Unified HUD, Pause, Settings & Rotate guard
 │   │   └── styles.css                # Arcane-Clockwork UI & landscape mobile layout
 │   ├── storage/
 │   │   ├── SaveStore.ts              # LocalStorage stats & best runs
-│   │   └── SettingsStore.ts          # Keybinds, touch button layouts & visual settings
-│   └── main.ts                       # Hub router (Home <-> Menu)
+│   │   └── SettingsStore.ts          # Player Game ID, keybinds, touch layouts & visual settings
+│   └── main.ts                       # Hub router (Home <-> Menu <-> Leaderboard)
 ├── src-tauri/                        # Windows Desktop native wrapper (Tauri v2)
 ├── android/                          # Android Mobile native project (Capacitor 7)
 ├── capacitor.config.ts               # Android Capacitor configuration
@@ -168,7 +199,7 @@ aether-arcade/
 npm install
 ```
 
-### 2. Run on Web
+### 2. Run on Web & Deploy to Firebase Hosting
 ```bash
 # Start live development server at http://localhost:5173
 npm run dev
@@ -179,12 +210,20 @@ npm run build
 # Preview production build locally
 npm run preview
 
+# Build and deploy Firestore rules/indexes + live site to https://aether-arcade-realms.web.app
+npm run firebase:deploy
+
 # Regenerate the pixel-art enemy tileset (if editing scripts/build-enemy-tileset.mjs)
 npm run build:tileset
 
 # Regenerate the 9 pixel-art parallax layers & 3 world tile atlases (if editing scripts/build-world-art.mjs)
 npm run build:world-art
+
+# Regenerate the pixel-art CONQUERED victory crest (if editing scripts/build-victory-banner.mjs)
+node scripts/build-victory-banner.mjs
 ```
+
+> **Live Hosting & Firebase Configuration:** The production web build is deployed to **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** (Firebase project `gravipop-mobile`, hosting site `aether-arcade-realms`). Both the web build and the Android APK share the same Cloud Firestore leaderboard via `src/firebase/firebaseConfig.ts` (optional `VITE_FIREBASE_*` environment variables can override the defaults for staging projects).
 
 ### 3. Run / Build on Windows Desktop (Tauri v2)
 ```bash
@@ -220,6 +259,10 @@ The compiled debug APK outputs to `android/app/build/outputs/apk/debug/app-debug
 ---
 
 ## Recent Updates
+- **Firebase Hosting, Live Cloud Firestore Leaderboards, Minimalist Main Menu & Two-Phase Slow-Mo Victory Sequence (`v1.4.0`):**
+  - **Live Firebase Hosting & Shared Cloud Firestore Leaderboard (`src/firebase/`, `firebase.json`, `firestore.rules`, `firestore.indexes.json`):** Deployed the multi-page web build live to **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** with Firebase Anonymous Auth and Cloud Firestore (`leaderboards/{gameId}/entries/{uid}`), shared in real time between the web build and the Android APK. Tracks fastest stage completion time (`bestTimeMs` ascending) with exact cloud rank via `getCountFromServer()`, owner-scoped monotonic best-time security rules, composite indexing (`bestTimeMs ASC, updatedAt ASC`), and seamless offline local fallback.
+  - **Minimalist Main Menu, Player Game ID & Dedicated Leaderboard Tab (`HomeScreen.ts`, `PlayerNameModal.ts`, `SettingsModal.ts`, `LeaderboardScreen.ts`, `version.ts`):** Streamlined the landing screen to **`▶ Play`**, **`🏆 Leaderboard`**, **`⚙ Settings`**, a subtle player Game ID pill, and a corner `v1.4.0` version badge. Added a first-launch **Choose Your Game ID** modal (with validation & random heroic handle generator) plus a Settings rename editor so game-end screens stay completely free of name input boxes. Added the dedicated **`🏆 Leaderboard`** Hub tab for browsing live global standings across all three realms.
+  - **Two-Phase Slow-Motion Victory & FLIP Rank-Up Animation (`VictoryOverlay.ts`, `scripts/build-victory-banner.mjs`, `public/assets/victory-conquered.png`):** Integrated a cinematic victory finale across **Runeslinger**, **Aether-Clock Citadel** (with cumulative multi-loop completion timer), and **Chrono-Siege**: Phase 1 runs a **2.4s 20% slow-motion** celebration (`triggerSlowMo(2.4, 0.2)`) over the live battlefield with a handcrafted nearest-neighbor pixel-art **CONQUERED** crest (`image-rendering: pixelated`), followed by Phase 2 revealing total completion time, personal best status, exact global cloud rank, and a smooth **FLIP** moving-up-the-leaderboard animation highlighting surpassed rivals.
 - **Low-to-Mid Mobile Performance Optimization, Gameplay-Only Mobile Controls & Live Joystick ↔ D-Pad Toggle:**
   - **Adaptive Performance Profile (`src/engine/PerformanceProfile.ts`):** Added **Graphics Quality** settings (`Auto` | `Performance` | `Balanced` | `High`) with hardware detection on budget Android devices, dynamic canvas DPR caps (`1.0x` Performance / `1.25x` mobile Balanced / `<= 2.0x` High), an opaque `{ alpha: false }` canvas context in `GameShell.ts`, and a zero-allocation 90-frame rolling frame-time monitor in `GameLoop.ts` that smoothly steps down if average frame time exceeds `22ms` (`< 45 FPS`).
   - **Lazy Per-Game Asset Loading & Zero-GC Rendering (`WorldArt.ts`, `BackgroundRenderer.ts`, `ParticleSystem.ts`):** Switched `WorldArt` to strictly lazy `loadTheme(theme)` loading ONLY the active game's 4 PNGs (+ `unloadAll()` on `pagehide`), baked integer pre-scaled parallax layers cropped strictly to the visible viewport, eliminated per-frame `CanvasGradient` calls, refactored `ParticleSystem` into pre-allocated O(1) swap-pop pools with integer `fillRect` rendering, dirty-checked HUD DOM updates, throttled minimap/radar repaints to ~`10–20 Hz`, and enabled native `View.LAYER_TYPE_HARDWARE` in `MainActivity.java`.

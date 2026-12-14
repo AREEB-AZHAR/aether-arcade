@@ -1,13 +1,23 @@
 import { isMobilePlatform } from '../engine/Platform';
+import { leaderboardService } from '../firebase/LeaderboardService';
 import {
   formatKeyLabel,
   GAME_KEYBIND_DEFS,
   isCompactLandscapeViewport,
+  sanitizePlayerName,
   settingsStore,
   type GameId,
   type GraphicsQualityMode,
   type MobileControlStyle,
 } from '../storage/SettingsStore';
+
+function escapeAttr(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
 const QUALITY_OPTIONS: ReadonlyArray<{ mode: GraphicsQualityMode; label: string }> = [
   { mode: 'auto', label: 'Auto' },
@@ -75,6 +85,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
   };
 
   const render = () => {
+    const playerName = settingsStore.getPlayerName();
     const showRange = settingsStore.getShowEnemyRange();
     const aimAssist = settingsStore.getAimAssist();
     const qualityMode = settingsStore.getGraphicsQuality();
@@ -87,6 +98,25 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
         <div class="settings-head">
           <h2 class="game-modal-title" style="margin:0;font-size:22px;">Settings &amp; Controls</h2>
           <button class="btn btn-glass btn-sm" id="st-close">✕ Close</button>
+        </div>
+
+        <div class="settings-section">
+          <div class="toggle-title" style="margin-bottom:2px;">Player Game ID</div>
+          <div class="toggle-sub" style="margin-bottom:9px;">Displayed on the global Realm Leaderboards</div>
+          <div class="player-name-row">
+            <input
+              type="text"
+              id="st-player-name"
+              class="player-name-input"
+              value="${escapeAttr(playerName)}"
+              placeholder="Enter Game ID (2–20 chars)"
+              maxlength="20"
+              autocomplete="nickname"
+              spellcheck="false"
+            />
+            <button type="button" class="btn btn-primary btn-sm" id="st-save-name">Save Name</button>
+            <span id="st-name-status" class="name-save-status" aria-live="polite"></span>
+          </div>
         </div>
 
         <div class="settings-section">
@@ -212,6 +242,48 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
     `;
 
     overlay.querySelector('#st-close')?.addEventListener('click', close);
+
+    const nameInput = overlay.querySelector<HTMLInputElement>('#st-player-name');
+    const saveNameBtn = overlay.querySelector<HTMLButtonElement>('#st-save-name');
+    const nameStatusEl = overlay.querySelector<HTMLElement>('#st-name-status');
+
+    const savePlayerName = () => {
+      if (!nameInput || !nameStatusEl) return;
+      const clean = sanitizePlayerName(nameInput.value);
+      if (clean.length < 2) {
+        nameStatusEl.textContent = 'Min 2 chars';
+        nameStatusEl.className = 'name-save-status error';
+        return;
+      }
+      const saved = settingsStore.setPlayerName(clean);
+      if (saved) {
+        nameInput.value = saved;
+        nameStatusEl.textContent = 'Saved!';
+        nameStatusEl.className = 'name-save-status saved';
+        void leaderboardService.syncPlayerNameToCloud(saved);
+      }
+    };
+
+    nameInput?.addEventListener('focus', () => {
+      if (listeningAction) {
+        listeningAction = null;
+        render();
+      }
+    });
+    nameInput?.addEventListener('input', () => {
+      if (nameStatusEl && nameStatusEl.textContent) {
+        nameStatusEl.textContent = '';
+        nameStatusEl.className = 'name-save-status';
+      }
+    });
+    nameInput?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        savePlayerName();
+      }
+    });
+    saveNameBtn?.addEventListener('click', savePlayerName);
 
     overlay.querySelectorAll<HTMLButtonElement>('[data-st-quality]').forEach((btn) => {
       btn.addEventListener('click', () => {

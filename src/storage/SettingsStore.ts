@@ -80,6 +80,7 @@ export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
 };
 
 interface StoredSettings {
+  playerName: string;
   showEnemyRange: boolean;
   aimAssist: boolean;
   graphicsQuality: GraphicsQualityMode;
@@ -90,6 +91,18 @@ interface StoredSettings {
 }
 
 const VALID_QUALITY_MODES: readonly GraphicsQualityMode[] = ['auto', 'low', 'balanced', 'high'];
+
+export function sanitizePlayerName(raw: string): string {
+  const cleaned = raw
+    .replace(/[^\p{L}\p{N} _.!#()[\]{}+=@$%^*:;,?/~|-]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 20);
+  if (cleaned.length < 2 || !/[\p{L}\p{N}]/u.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
 
 const SETTINGS_KEY = 'aether_arcade_settings_v1';
 
@@ -123,6 +136,7 @@ class SettingsStore {
 
   private load(): StoredSettings {
     const defaults: StoredSettings = {
+      playerName: '',
       showEnemyRange: true,
       aimAssist: true,
       graphicsQuality: 'auto',
@@ -147,7 +161,10 @@ class SettingsStore {
           : 'auto';
       const mobileControlStyle: MobileControlStyle =
         parsed.mobileControlStyle === 'dpad' ? 'dpad' : 'joystick';
+      const playerName =
+        typeof parsed.playerName === 'string' ? sanitizePlayerName(parsed.playerName) : '';
       return {
+        playerName,
         showEnemyRange: parsed.showEnemyRange !== false,
         aimAssist: parsed.aimAssist !== false,
         graphicsQuality,
@@ -173,6 +190,24 @@ class SettingsStore {
   public subscribe(cb: () => void): () => void {
     this.listeners.add(cb);
     return () => this.listeners.delete(cb);
+  }
+
+  public getPlayerName(): string {
+    return this.state.playerName;
+  }
+
+  public hasPlayerName(): boolean {
+    return this.state.playerName.trim().length >= 2;
+  }
+
+  public setPlayerName(raw: string): string {
+    const clean = sanitizePlayerName(raw);
+    if (clean.length < 2) return '';
+    if (this.state.playerName !== clean) {
+      this.state.playerName = clean;
+      this.persist();
+    }
+    return clean;
   }
 
   public getShowEnemyRange(): boolean {

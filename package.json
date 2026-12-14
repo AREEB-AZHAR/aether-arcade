@@ -1,7 +1,7 @@
 {
   "name": "aether-arcade",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.4.0",
   "description": "Aether Arcade — Unified Cross-Platform Game Platform (Web, Windows, Android) powered by the reusable AetherEngine.",
   "type": "module",
   "scripts": {
@@ -15,10 +15,12 @@
     "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug",
     "android:open": "npx cap open android",
     "windows:dev": "npx tauri dev",
-    "windows:build": "npx tauri build"
+    "windows:build": "npx tauri build",
+    "firebase:deploy": "npm run build && npx -y firebase-tools@latest deploy --only firestore,hosting --project gravipop-mobile --non-interactive"
   },
   "dependencies": {
-    "@capacitor/core": "^7.0.0"
+    "@capacitor/core": "^7.0.0",
+    "firebase": "^13.5.0"
   },
   "devDependencies": {
     "@capacitor/android": "^7.0.0",

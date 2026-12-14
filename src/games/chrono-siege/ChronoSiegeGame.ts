@@ -25,12 +25,14 @@ import { isMobilePlatform } from '../../engine/Platform';
 import { drawKaelen, drawSiegeEnemy, drawTelegraphRing } from '../../engine/SpriteRenderer';
 import { SIEGE_TILES, worldArt } from '../../engine/WorldArt';
 import type { Circle, GameContext, GameMetadata, IGameInstance, Rect } from '../../engine/types';
+import { formatDurationMs } from '../../firebase/LeaderboardService';
 import {
   applyTouchLayoutToRoot,
   formatKeyLabel,
   settingsStore,
   type MobileControlStyle,
 } from '../../storage/SettingsStore';
+import { runVictorySequence } from '../../ui/VictoryOverlay';
 
 type EnemyAIState = 'CHASE' | 'WINDUP' | 'STRIKE' | 'COOLDOWN';
 
@@ -233,6 +235,8 @@ export class ChronoSiegeGame implements IGameInstance {
   private over = false;
   private started = false;
   private elapsed = 0;
+  private victorySlowMo = false;
+  private victoryCleanup: (() => void) | null = null;
 
   private player = {
     x: 0,
@@ -1098,6 +1102,15 @@ export class ChronoSiegeGame implements IGameInstance {
   }
 
   private step(dt: number): void {
+    if (this.victorySlowMo) {
+      for (let i = this.lightningArcs.length - 1; i >= 0; i--) {
+        this.lightningArcs[i].life -= dt;
+        if (this.lightningArcs[i].life <= 0) this.lightningArcs.splice(i, 1);
+      }
+      this.fx.update(dt);
+      this.camera.follow(this.player.x, this.player.y, 0, 0, 0, dt, 5.0);
+      return;
+    }
     if (!this.started || this.over) return;
     this.elapsed += dt;
 
@@ -1754,12 +1767,44 @@ export class ChronoSiegeGame implements IGameInstance {
   }
 
   private endRun(won: boolean): void {
+    if (this.over) return;
     this.over = true;
     this.lockedTarget = null;
     this.gctx.setTouchControlsVisible(false);
-    this.loop.setPaused(true);
-    this.gctx.recordRunResult(won, won ? `${this.elapsed.toFixed(1)}s` : undefined, this.elapsed, true);
-    this.showModal({ won });
+
+    if (!won) {
+      this.loop.setPaused(true);
+      this.gctx.recordRunResult(false, undefined, this.elapsed, true);
+      this.showModal({ won: false });
+      return;
+    }
+
+    this.victorySlowMo = true;
+    this.enemyProjectiles.length = 0;
+    this.pendingExplosions.length = 0;
+    const elapsedMs = Math.max(3000, Math.round(this.elapsed * 1000));
+    this.gctx.recordRunResult(true, formatDurationMs(elapsedMs), this.elapsed, true);
+
+    // Triumphant emerald & gold Bastion liberation shockwaves & bursts for the 2.4s slow-mo showcase
+    this.camera.addShake(16);
+    this.fx.spawnRing(this.player.x, this.player.y, 220, '#34d399', 0.65, 6);
+    this.fx.spawnRing(this.player.x, this.player.y, 155, '#fbbf24', 0.52, 5);
+    this.fx.spawnBurst(this.player.x, this.player.y, '#34d399', 42, 310);
+    this.fx.spawnBurst(this.player.x, this.player.y, '#fbbf24', 32, 260);
+    this.fx.spawnText(this.player.x, this.player.y - 42, 'BASTION LIBERATED!', '#fde68a', 1.35);
+
+    this.victoryCleanup?.();
+    this.victoryCleanup = runVictorySequence({
+      gameId: 'chrono-siege',
+      realmTitle: 'Chrono-Siege: The Last Bastion',
+      accentColor: '#34d399',
+      elapsedMs,
+      subtitle: 'All 3 Valley Outposts liberated and the Siege Golem vanquished!',
+      loop: this.loop,
+      setTouchVisible: (v) => this.gctx.setTouchControlsVisible(v),
+      onPlayAgain: () => this.restart(),
+      onExitToMenu: () => this.gctx.onExitToMenu(),
+    });
   }
 
   private drawEnemyMeleeTelegraph(ctx: CanvasRenderingContext2D, e: SiegeEnemy): void {
@@ -2415,6 +2460,9 @@ export class ChronoSiegeGame implements IGameInstance {
   }
 
   public restart(): void {
+    this.victoryCleanup?.();
+    this.victoryCleanup = null;
+    this.victorySlowMo = false;
     this.initRun();
     this.started = true;
     const modal = this.gctx.hudRoot.querySelector<HTMLElement>('#cs-modal');
@@ -2423,6 +2471,7 @@ export class ChronoSiegeGame implements IGameInstance {
       this.ensureTouchControlsMounted();
     }
     this.gctx.setTouchControlsVisible(true);
+    this.loop.resetEffects();
     this.loop.setPaused(false);
   }
 
@@ -2452,6 +2501,9 @@ export class ChronoSiegeGame implements IGameInstance {
   }
 
   public destroy(): void {
+    this.victoryCleanup?.();
+    this.victoryCleanup = null;
+    this.victorySlowMo = false;
     this.teardownTouchControls();
     this.touchMounted = false;
     this.mountedMoveStyle = null;
