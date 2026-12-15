@@ -23,12 +23,12 @@ export class GameLoop {
   private slowMoScale = 1.0;
 
   private onStep: (dt: number, rawDt: number) => void;
-  private onRender: (nowSec: number) => void;
+  private onRender: (nowSec: number, renderAlpha: number) => void;
   private onVisibilityBound: () => void;
 
   constructor(
     onStep: (dt: number, rawDt: number) => void,
-    onRender: (nowSec: number) => void
+    onRender: (nowSec: number, renderAlpha: number) => void
   ) {
     this.onStep = onStep;
     this.onRender = onRender;
@@ -98,7 +98,7 @@ export class GameLoop {
 
   /** Repaint one static frame while paused (e.g. toggling detection range in Settings) */
   public renderOnce(): void {
-    this.onRender(performance.now() / 1000);
+    this.onRender(performance.now() / 1000, 1);
   }
 
   public triggerHitstop(durationSec = 0.025): void {
@@ -151,7 +151,11 @@ export class GameLoop {
       }
     }
 
-    this.onRender(now / 1000);
+    const alpha =
+      this.hitstopTimer > 0
+        ? 1
+        : Math.max(0, Math.min(1, this.accumulator / GameLoop.FIXED_DT));
+    this.onRender(now / 1000, alpha);
     this.scheduleFrame();
   };
 }

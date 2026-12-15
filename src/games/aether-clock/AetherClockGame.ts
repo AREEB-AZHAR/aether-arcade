@@ -1,6 +1,15 @@
 import { drawCitadelBackdrop, type ClockGear } from '../../engine/BackgroundRenderer';
 import { Camera } from '../../engine/Camera';
 import {
+  ComboTracker,
+  drawPixelUrn,
+  GhostTrail,
+  MagneticOrbPool,
+  ScreenPulse,
+  triggerHaptic,
+  type PickupKind,
+} from '../../engine/CombatJuice';
+import {
   drawTargetLockReticle,
   isEnemyEngageable,
   resolveAimAssist,
@@ -8,7 +17,12 @@ import {
   type AimCandidate,
 } from '../../engine/CombatUtils';
 import { GameLoop } from '../../engine/GameLoop';
-import { createMoveControlMarkup, InputManager } from '../../engine/InputManager';
+import { HERO_FRAMES } from '../../engine/HeroTileset';
+import {
+  createMoveControlMarkup,
+  InputManager,
+  setButtonCooldownVisual,
+} from '../../engine/InputManager';
 import { ParticleSystem } from '../../engine/ParticleSystem';
 import { performanceProfile } from '../../engine/PerformanceProfile';
 import { hasLineOfSight, movePlatformerBody, segmentIntersectsRect } from '../../engine/Physics';
@@ -49,6 +63,7 @@ interface CitadelEnemy {
   x: number;
   y: number;
   vx: number;
+  kbX: number;
   patrolSpeed: number;
   chaseSpeed: number;
   facing: number;
@@ -76,6 +91,14 @@ interface EnemyOrb {
   r: number;
   dmg: number;
   life: number;
+  friendly?: boolean;
+}
+
+interface AetherUrn {
+  x: number;
+  y: number;
+  hp: number;
+  hitFlash: number;
 }
 
 interface Bullet {
@@ -89,8 +112,13 @@ interface Bullet {
 }
 
 const MAX_BULLET_RANGE = 440;
-const DASH_SPEED = 720;
-const DASH_DURATION = 0.18;
+const BASE_DASH_SPEED = 615;
+const BASE_DASH_DURATION = 0.14;
+const BASE_DASH_CD = 1.05;
+const UPGRADED_DASH_SPEED = 760;
+const UPGRADED_DASH_DURATION = 0.19;
+const UPGRADED_DASH_CD = 0.55;
+const RAPIER_CD = 0.34;
 const AIM_ASSIST_CONE_RAD = (22 * Math.PI) / 180;
 
 export const AETHER_CLOCK_META: GameMetadata = {
@@ -98,7 +126,7 @@ export const AETHER_CLOCK_META: GameMetadata = {
   pageUrl: './aether-clock.html',
   loadingImage: './assets/loading-aether-clock.png',
   loadingTip:
-    'Tip: Fire your Flintlock downward mid-air to rocket across high ledges, hold Up + Dash to launch straight upward, and strike foes with your Rapier to siphon +1 Shell instantly.',
+    'Tip: Use your 8-Way Quick-Dash from the start (hold Up + Dash to soar straight up!), fire your Flintlock downward for recoil-jumps, and Rapier-parry enemy magma orbs for massive counter-crits.',
   title: 'Aether-Clock Citadel',
   subtitle: '120-Second Time-Loop Metroidvania',
   genre: 'Metroidvania',
@@ -107,13 +135,13 @@ export const AETHER_CLOCK_META: GameMetadata = {
   accentColor: '#fbbf24',
   secondaryColor: '#c084fc',
   description:
-    'Explore a collapsing clockwork cathedral in 120 seconds. Master flintlock recoil-jumps, 8-directional air-dashes, and rapier shell-siphoning to unlock permanent traversal Seals across loops.',
-  highlights: ['Flintlock Recoil-Jump', '8-Way Air-Dash & Phase', '5 Interconnected Wings'],
+    'Explore a collapsing clockwork cathedral in 120 seconds. Master instant 8-way dashes, flintlock recoil-jumps, and rapier parries to unlock permanent traversal Seals across loops.',
+  highlights: ['Instant 8-Way Dash', 'Rapier Orb Parry', '5 Interconnected Wings'],
   controls: [
     { keys: 'A D / Left-Right', action: 'Run & steer aerial momentum' },
     { keys: 'W / Space / S', action: 'Variable Jump & Drop through Brass Grates' },
-    { keys: 'Left Click / Right Click', action: 'Flintlock Recoil-Shot & Rapier Shell-Siphon' },
-    { keys: 'Shift / R', action: '8-Way Air-Dash / Phase-Shift & Manual Rewind' },
+    { keys: 'Left Click / Right Click', action: 'Flintlock Recoil-Shot & Rapier Parry/Siphon' },
+    { keys: 'Shift / R', action: '8-Way Quick-Dash / Phase-Shift & Manual Rewind' },
   ],
 };
 
@@ -123,6 +151,10 @@ export class AetherClockGame implements IGameInstance {
   private camera = new Camera(720);
   private input: InputManager;
   private fx = new ParticleSystem();
+  private ghosts = new GhostTrail();
+  private orbs = new MagneticOrbPool();
+  private combo = new ComboTracker();
+  private screenPulse = new ScreenPulse();
   private viewW = window.innerWidth;
   private viewH = window.innerHeight;
 
@@ -136,6 +168,7 @@ export class AetherClockGame implements IGameInstance {
     rooms: Room[];
     seals: SealItem[];
     enemies: CitadelEnemy[];
+    urns: AetherUrn[];
     signposts: Array<{ x: number; y: number; text: string; color: string }>;
   };
 
@@ -154,6 +187,8 @@ export class AetherClockGame implements IGameInstance {
   private touchMounted = false;
   private mountedMoveStyle: MobileControlStyle | null = null;
   private touchCleanups: Array<() => void> = [];
+  private touchDashBtn: HTMLElement | null = null;
+  private touchSlashBtn: HTMLElement | null = null;
   private touchAimWasDragged = false;
   private touchAimHoldTime = 0;
   private touchAimFireCd = 0;
@@ -167,6 +202,20 @@ export class AetherClockGame implements IGameInstance {
   }));
   private aimCandidatesActive: AimCandidate[] = [];
   private tmpEnemyRect: Rect = { x: 0, y: 0, w: 48, h: 56 };
+  private tmpUrnRect: Rect = { x: 0, y: 0, w: 26, h: 30 };
+  private heroRenderOpts = {
+    vx: 0,
+    vy: 0,
+    onGround: false,
+    invuln: 0,
+    phaseTimer: 0,
+    slashTimer: 0,
+    dashTimer: 0,
+    attacking: false,
+    hitFlash: false,
+    scaleX: 1,
+    scaleY: 1,
+  };
   private smelterHeatGrad: CanvasGradient | null = null;
   private lastHpPct = -1;
   private lastAmmoPct = -1;
@@ -190,6 +239,8 @@ export class AetherClockGame implements IGameInstance {
   private player = {
     x: 0,
     y: 70,
+    prevX: 0,
+    prevY: 70,
     w: 26,
     h: 42,
     vx: 0,
@@ -199,6 +250,11 @@ export class AetherClockGame implements IGameInstance {
     aimY: 0,
     dashDirX: 1,
     dashDirY: 0,
+    scaleX: 1,
+    scaleY: 1,
+    hitFlashTimer: 0,
+    dashGhostTimer: 0,
+    recoilGhostTimer: 0,
     onGround: false,
     onWall: 0,
     coyoteTimer: 0,
@@ -209,6 +265,7 @@ export class AetherClockGame implements IGameInstance {
     maxShells: 3,
     reloadTimer: 0,
     dashCd: 0,
+    dashMaxCd: BASE_DASH_CD,
     dashTimer: 0,
     phaseTimer: 0,
     dropThroughTimer: 0,
@@ -217,12 +274,27 @@ export class AetherClockGame implements IGameInstance {
     invuln: 0,
   };
 
+  private readonly onCollectOrb = (kind: PickupKind, value: number): void => {
+    const p = this.player;
+    if (kind === 'hp') {
+      p.hp = Math.min(p.maxHp, p.hp + value);
+      this.fx.spawnText(p.x, p.y - 36, `+${value} HP`, '#fb7185');
+      this.fx.spawnBurst(p.x, p.y, '#fb7185', 6, 120);
+      triggerHaptic('light');
+    } else if (kind === 'shell') {
+      p.shells = Math.min(p.maxShells, p.shells + value);
+      this.fx.spawnText(p.x, p.y - 36, `+${value} SHELL`, '#fde047');
+      this.fx.spawnBurst(p.x, p.y, '#fbbf24', 6, 120);
+      triggerHaptic('light');
+    }
+  };
+
   constructor(context: GameContext) {
     this.gctx = context;
     this.input = new InputManager(context.canvas);
     this.loop = new GameLoop(
       (dt) => this.step(dt),
-      (nowSec) => this.render(nowSec)
+      (nowSec, renderAlpha) => this.render(nowSec, renderAlpha)
     );
     this.mountHud();
     this.setupInputs();
@@ -249,7 +321,7 @@ export class AetherClockGame implements IGameInstance {
           <div id="ac-loop-label" style="font-size:10px;font-weight:800;letter-spacing:0.12em;color:#fbbf24;">TIME LOOP #1 &bull; SEALS PERSIST</div>
           <div id="ac-timer" style="font-family:'Cinzel',serif;font-size:24px;font-weight:900;color:#fef3c7;line-height:1.1;">120.0s</div>
           <div style="display:flex;justify-content:center;gap:5px;margin-top:5px;flex-wrap:wrap;">
-            <span id="ac-b-dash" class="mini-tag" style="opacity:0.45;">AIR-DASH</span>
+            <span id="ac-b-dash" class="mini-tag" style="opacity:0.45;">DASH+</span>
             <span id="ac-b-wall" class="mini-tag" style="opacity:0.45;">WALL-CLING</span>
             <span id="ac-b-phase" class="mini-tag" style="opacity:0.45;">PHASE</span>
             <span id="ac-b-kronos" class="mini-tag" style="opacity:0.45;">APEX</span>
@@ -294,6 +366,8 @@ export class AetherClockGame implements IGameInstance {
   private teardownTouchControls(): void {
     for (const fn of this.touchCleanups) fn();
     this.touchCleanups.length = 0;
+    this.touchDashBtn = null;
+    this.touchSlashBtn = null;
     this.touchMounted = false;
     this.mountedMoveStyle = null;
     this.touchAimWasDragged = false;
@@ -325,6 +399,8 @@ export class AetherClockGame implements IGameInstance {
     const jump = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-jump');
     const dash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-dash');
     const slash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-slash');
+    this.touchDashBtn = dash;
+    this.touchSlashBtn = slash;
 
     if (moveControl) {
       this.touchCleanups.push(
@@ -553,7 +629,7 @@ export class AetherClockGame implements IGameInstance {
 
     const seals: SealItem[] = [];
     if (!this.progression.seals.dash) {
-      seals.push({ id: 'dash', name: 'SEAL OF ZEPHYR (8-WAY DASH)', x: 1310, y: -15, color: '#38bdf8' });
+      seals.push({ id: 'dash', name: 'SEAL OF ZEPHYR (HYPER-DASH)', x: 1310, y: -15, color: '#38bdf8' });
     }
     if (!this.progression.seals.wall) {
       seals.push({ id: 'wall', name: 'SEAL OF IRONCLAW (WALL-CLING)', x: -820, y: -520, color: '#34d399' });
@@ -577,6 +653,7 @@ export class AetherClockGame implements IGameInstance {
       x,
       y,
       vx,
+      kbX: 0,
       patrolSpeed: Math.abs(vx),
       chaseSpeed: type === 'automaton' ? 136 : 190,
       facing: vx >= 0 ? 1 : -1,
@@ -607,16 +684,28 @@ export class AetherClockGame implements IGameInstance {
       makeEnemy(0, -482, 75, -130, 130, 120, 'automaton'),
     ];
 
+    // 8 destructible Aether Urns across all 5 wings (shatter for HP + Shell magnetic orbs)
+    const urns: AetherUrn[] = [
+      { x: -290, y: 128, hp: 1, hitFlash: 0 },
+      { x: -60, y: -87, hp: 1, hitFlash: 0 },
+      { x: 520, y: 128, hp: 1, hitFlash: 0 },
+      { x: 1410, y: 28, hp: 1, hitFlash: 0 },
+      { x: -910, y: 128, hp: 1, hitFlash: 0 },
+      { x: -915, y: -477, hp: 1, hitFlash: 0 },
+      { x: -420, y: 528, hp: 1, hitFlash: 0 },
+      { x: 240, y: -377, hp: 1, hitFlash: 0 },
+    ];
+
     this.solidWalls = platforms.filter((pl) => pl.type !== 'oneway');
 
     const signposts = [
-      { x: 265, y: 112, text: 'FOUNDRY (AIR-DASH) ➔', color: '#38bdf8' },
+      { x: 265, y: 112, text: 'FOUNDRY (HYPER-DASH) ➔', color: '#38bdf8' },
       { x: -265, y: 112, text: '⬅ BELFRY (WALL-CLING)', color: '#34d399' },
       { x: 0, y: 112, text: '⬇ SUNKEN CRYPT (PHASE)', color: '#c084fc' },
       { x: 0, y: -215, text: '⬆ OBSERVATORY (APEX SEAL)', color: '#fbbf24' },
     ];
 
-    this.world = { platforms, rooms, seals, enemies, signposts };
+    this.world = { platforms, rooms, seals, enemies, urns, signposts };
   }
 
   private initLoopState(): void {
@@ -640,9 +729,15 @@ export class AetherClockGame implements IGameInstance {
     this.minimapFrame = 0;
     this.minimapDirty = true;
     this.fx.clear();
+    this.ghosts.clear();
+    this.orbs.clear();
+    this.combo.reset();
+    this.screenPulse.clear();
     this.player = {
       x: 0,
       y: 70,
+      prevX: 0,
+      prevY: 70,
       w: 26,
       h: 42,
       vx: 0,
@@ -652,6 +747,11 @@ export class AetherClockGame implements IGameInstance {
       aimY: 0,
       dashDirX: 1,
       dashDirY: 0,
+      scaleX: 1,
+      scaleY: 1,
+      hitFlashTimer: 0,
+      dashGhostTimer: 0,
+      recoilGhostTimer: 0,
       onGround: false,
       onWall: 0,
       coyoteTimer: 0,
@@ -662,6 +762,7 @@ export class AetherClockGame implements IGameInstance {
       maxShells: 3,
       reloadTimer: 0,
       dashCd: 0,
+      dashMaxCd: this.progression.seals.dash ? UPGRADED_DASH_CD : BASE_DASH_CD,
       dashTimer: 0,
       phaseTimer: 0,
       dropThroughTimer: 0,
@@ -669,6 +770,8 @@ export class AetherClockGame implements IGameInstance {
       slashCd: 0,
       invuln: 0,
     };
+    setButtonCooldownVisual(this.touchDashBtn, 1);
+    setButtonCooldownVisual(this.touchSlashBtn, 1);
     this.camera.snapTo(0, 10);
     this.gears = Array.from({ length: 14 }, (_, i) => ({
       x: ((i * 290) % 2400) - 1200,
@@ -711,7 +814,7 @@ export class AetherClockGame implements IGameInstance {
     let title = 'Aether-Clock Citadel';
     let color = '#fbbf24';
     let sub =
-      'Guide <strong>Seraphina</strong> through 5 interconnected wings before the <strong>120-second</strong> clock collapses! Every Elemental Seal unlocks a permanent traversal power that survives time rewinds.';
+      'Guide <strong>Seraphina</strong> through 5 interconnected wings before the <strong>120-second</strong> clock collapses! You start with an <strong>8-Way Quick-Dash</strong>, Flintlock Recoil, and Rapier Parry—claim Elemental Seals to permanently supercharge your powers across loops.';
     let btnLabel = 'Ignite the Aether-Clock';
 
     if (mode === 'COLLAPSE_TIME' || mode === 'COLLAPSE_HP') {
@@ -731,8 +834,8 @@ export class AetherClockGame implements IGameInstance {
         <h2 class="game-modal-title" style="color:${color};">${title}</h2>
         <p class="game-modal-sub">${sub}</p>
         <div class="modal-grid">
-          <div class="modal-grid-item"><strong style="color:#fde047;">🔫 Flintlock Recoil</strong><br/>Shoot downward mid-air to rocket across high ledges!</div>
-          <div class="modal-grid-item"><strong style="color:#38bdf8;">⚡ Foundry (East)</strong><br/>Unlocks <strong>8-Way Air-Dash</strong>—dash upward or across smelter gaps.</div>
+          <div class="modal-grid-item"><strong style="color:#fde047;">🔫 Recoil &amp; Parry</strong><br/>Shoot down to rocket-jump; slash magma orbs to <strong>Parry Crit</strong>!</div>
+          <div class="modal-grid-item"><strong style="color:#38bdf8;">⚡ Foundry (East)</strong><br/>Supercharges 8-Way Dash into <strong>Hyper-Dash</strong> + reset on kills &amp; slashes!</div>
           <div class="modal-grid-item"><strong style="color:#34d399;">🧗 Belfry (West)</strong><br/>Unlocks <strong>Wall-Cling &amp; Wall-Jump</strong> up towers.</div>
           <div class="modal-grid-item"><strong style="color:#c084fc;">👻 Crypt (Below)</strong><br/>Unlocks <strong>Phase-Shift</strong> through purple Apex gates.</div>
         </div>
@@ -858,11 +961,18 @@ export class AetherClockGame implements IGameInstance {
       });
     }
 
-    // Flintlock Recoil Propulsion
+    // Flintlock Recoil Propulsion + stretch & golden recoil afterimages
     const recoil = 495;
     p.vx -= p.aimX * recoil * 0.85;
     p.vy = Math.max(-680, Math.min(p.vy, 0) - p.aimY * recoil * 1.12);
+    p.scaleX = 0.84;
+    p.scaleY = 1.18;
+    if (!p.onGround || p.aimY > 0.35) {
+      p.recoilGhostTimer = 0.14;
+      this.ghosts.spawn('seraphina', p.x, p.y - 2, 50, HERO_FRAMES.DASH, p.facing < 0, 'ghost_gold', 0.2);
+    }
 
+    triggerHaptic('light');
     this.camera.addShake(7);
     this.fx.spawnDirectionalSparks(
       p.x + p.aimX * 20,
@@ -875,33 +985,101 @@ export class AetherClockGame implements IGameInstance {
     );
   }
 
+  private shatterUrn(u: AetherUrn, idx: number): void {
+    this.world.urns.splice(idx, 1);
+    triggerHaptic('light');
+    this.camera.addShake(4);
+    this.fx.spawnBurst(u.x, u.y, '#60a5fa', 10, 150);
+    this.fx.spawnBurst(u.x, u.y, '#fbbf24', 8, 125);
+    this.orbs.spawn(u.x - 6, u.y - 6, 'hp', 14);
+    this.orbs.spawn(u.x + 6, u.y - 6, 'shell', 1);
+  }
+
   private triggerRapierSlash(): void {
     const p = this.player;
     if (p.slashCd > 0) return;
     p.slashTimer = 0.16;
-    p.slashCd = 0.34;
+    p.slashCd = RAPIER_CD;
     p.vx += p.facing * 220;
 
+    // 1. Rapier Parry / Deflect against active enemy magma orbs
+    const parryX = p.x + p.facing * 42;
+    let parried = false;
+    for (let i = 0; i < this.enemyOrbs.length; i++) {
+      const orb = this.enemyOrbs[i];
+      if (orb.friendly) continue;
+      if (Math.hypot(orb.x - parryX, orb.y - p.y) <= 68) {
+        orb.friendly = true;
+        orb.vx = -orb.vx * 2.1;
+        orb.vy = -orb.vy * 2.1;
+        // Guarantee a brisk counter-projectile speed
+        const spd = Math.hypot(orb.vx, orb.vy);
+        if (spd < 540) {
+          orb.vx = p.facing * 640;
+          orb.vy = -45;
+        }
+        orb.dmg = 80;
+        orb.r = 9;
+        orb.life = 1.6;
+        parried = true;
+        this.fx.spawnRing(orb.x, orb.y, 82, '#fbbf24', 0.32, 4);
+        this.fx.spawnBurst(orb.x, orb.y, '#fef08a', 18, 250);
+        this.fx.spawnText(orb.x, orb.y - 26, 'PARRY CRIT!', '#fde047', 1.15);
+      }
+    }
+    if (parried) {
+      this.loop.triggerHitstop(0.042);
+      triggerHaptic('crit');
+      this.screenPulse.trigger('#fbbf24', 0.28, 0.22);
+      this.camera.addShake(12);
+      p.shells = Math.min(p.maxShells, p.shells + 1);
+      this.fx.spawnText(p.x, p.y - 40, '+1 SHELL', '#fde047');
+      if (this.progression.seals.dash) {
+        p.dashCd = 0;
+      }
+    }
+
+    // 2. Rapier vs Enemies (Shell-Siphon + Zephyr Dash Reset + Knockback)
     const hx = p.x + p.facing * 44;
+    const rapierDmg = Math.round(35 * this.combo.getDamageMult());
+    let hitEnemy = false;
     for (let i = this.world.enemies.length - 1; i >= 0; i--) {
       const e = this.world.enemies[i];
       if (Math.hypot(e.x - hx, e.y - p.y) < 60) {
-        this.damageEnemy(e, i, 35);
+        hitEnemy = true;
+        this.damageEnemy(e, i, rapierDmg, p.facing * 310);
         p.shells = Math.min(p.maxShells, p.shells + 1);
         this.fx.spawnText(p.x, p.y - 38, '+1 SHELL', '#fde047');
+        if (this.progression.seals.dash) {
+          p.dashCd = 0;
+        }
       }
+    }
+
+    // 3. Rapier vs Destructible Aether Urns
+    for (let i = this.world.urns.length - 1; i >= 0; i--) {
+      const u = this.world.urns[i];
+      if (Math.hypot(u.x - hx, u.y - p.y) < 58) {
+        this.shatterUrn(u, i);
+      }
+    }
+
+    if (!parried && !hitEnemy) {
+      triggerHaptic('light');
     }
   }
 
   private triggerDashOrPhase(): void {
     const p = this.player;
-    if (!this.progression.seals.dash && !this.progression.seals.phase) {
-      this.fx.spawnText(p.x, p.y - 34, 'NEED FOUNDRY OR CRYPT SEAL', '#94a3b8');
-      return;
-    }
     if (p.dashCd > 0) return;
 
-    // Read full 8-directional input from Desktop Keyboard + Mobile 8-Way Left Joystick
+    const hasHyperDash = this.progression.seals.dash;
+    const hasPhase = this.progression.seals.phase;
+    const dashSpeed = hasHyperDash ? UPGRADED_DASH_SPEED : BASE_DASH_SPEED;
+    const dashDuration = hasHyperDash ? UPGRADED_DASH_DURATION : BASE_DASH_DURATION;
+    const dashCd = hasHyperDash ? UPGRADED_DASH_CD : BASE_DASH_CD;
+
+    // Read full 8-directional input from Desktop Keyboard + Mobile 8-Way Joystick/D-Pad
     const keyX =
       (this.input.isDown(this.binds.moveRight) || this.input.isDown('arrowright') ? 1 : 0) -
       (this.input.isDown(this.binds.moveLeft) || this.input.isDown('arrowleft') ? 1 : 0);
@@ -913,11 +1091,13 @@ export class AetherClockGame implements IGameInstance {
     const rawY = keyY + this.input.touch.moveY;
     const dir = Math.hypot(rawX, rawY) >= 0.18 ? snap8Direction(rawX, rawY) : { x: p.facing, y: 0 };
 
-    p.dashTimer = DASH_DURATION;
-    p.dashCd = 0.85;
+    p.dashTimer = dashDuration;
+    p.dashCd = dashCd;
+    p.dashMaxCd = dashCd;
+    p.dashGhostTimer = 0;
     p.invuln = Math.max(p.invuln, 0.26);
     p.jumpBuffer = 0;
-    if (this.progression.seals.phase) p.phaseTimer = 0.32;
+    if (hasPhase) p.phaseTimer = 0.32;
     if (dir.x !== 0) p.facing = dir.x > 0 ? 1 : -1;
     if (dir.y < 0) {
       p.onGround = false;
@@ -929,13 +1109,27 @@ export class AetherClockGame implements IGameInstance {
 
     p.dashDirX = dir.x;
     p.dashDirY = dir.y;
-    p.vx = dir.x * DASH_SPEED;
-    p.vy = dir.y * DASH_SPEED;
+    p.vx = dir.x * dashSpeed;
+    p.vy = dir.y * dashSpeed;
 
-    const col = this.progression.seals.phase ? '#c084fc' : '#38bdf8';
+    const col = hasPhase ? '#c084fc' : '#38bdf8';
     const trailAngle = Math.atan2(-dir.y, -dir.x);
-    this.camera.addShake(4);
-    this.fx.spawnDirectionalSparks(p.x, p.y, trailAngle, 0.65, col, 16, 260);
+    this.ghosts.spawn(
+      'seraphina',
+      p.x,
+      p.y - 2,
+      50,
+      HERO_FRAMES.DASH,
+      p.facing < 0,
+      hasPhase ? 'ghost_violet' : 'ghost_cyan',
+      0.22
+    );
+    triggerHaptic('dash');
+    if (hasPhase) {
+      this.screenPulse.trigger('#c084fc', 0.18, 0.18);
+    }
+    this.camera.addShake(hasHyperDash ? 5 : 4);
+    this.fx.spawnDirectionalSparks(p.x, p.y, trailAngle, 0.65, col, hasHyperDash ? 18 : 14, 260);
     this.fx.spawnBurst(p.x, p.y, col, 10, 145);
   }
 
@@ -986,7 +1180,11 @@ export class AetherClockGame implements IGameInstance {
 
   private step(dt: number): void {
     if (this.victorySlowMo) {
+      this.player.prevX = this.player.x;
+      this.player.prevY = this.player.y;
       this.fx.update(dt);
+      this.ghosts.update(dt);
+      this.screenPulse.update(dt);
       this.camera.follow(this.player.x, this.player.y - 20, 0, 0, 0, dt, 5.0);
       return;
     }
@@ -1010,6 +1208,8 @@ export class AetherClockGame implements IGameInstance {
     }
 
     const p = this.player;
+    p.prevX = p.x;
+    p.prevY = p.y;
     const wasDashing = p.dashTimer > 0;
     p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
     p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
@@ -1020,8 +1220,21 @@ export class AetherClockGame implements IGameInstance {
     p.slashTimer = Math.max(0, p.slashTimer - dt);
     p.slashCd = Math.max(0, p.slashCd - dt);
     p.invuln = Math.max(0, p.invuln - dt);
+    p.hitFlashTimer = Math.max(0, p.hitFlashTimer - dt);
+    p.dashGhostTimer = Math.max(0, p.dashGhostTimer - dt);
+    p.recoilGhostTimer = Math.max(0, p.recoilGhostTimer - dt);
     this.gateWarnCd = Math.max(0, this.gateWarnCd - dt);
     this.touchAimFireCd = Math.max(0, this.touchAimFireCd - dt);
+
+    // Smooth squash & stretch spring relaxation back to 1.0
+    const squashRelax = Math.min(1, dt * 14);
+    p.scaleX += (1 - p.scaleX) * squashRelax;
+    p.scaleY += (1 - p.scaleY) * squashRelax;
+
+    // Update combat juice timers
+    this.combo.update(dt);
+    this.ghosts.update(dt);
+    this.screenPulse.update(dt);
 
     // Celeste-style smooth vertical momentum damp when an upward/diagonal dash finishes
     if (wasDashing && p.dashTimer <= 0 && p.vy < -280) {
@@ -1061,7 +1274,8 @@ export class AetherClockGame implements IGameInstance {
 
     if (p.dashTimer <= 0) {
       const accel = p.onGround ? 18 : 10;
-      p.vx += (moveDir * 315 - p.vx) * Math.min(1, dt * accel);
+      const maxRunSpeed = 315 * this.combo.getSpeedMult();
+      p.vx += (moveDir * maxRunSpeed - p.vx) * Math.min(1, dt * accel);
 
       let gravity = 1380;
       if (
@@ -1089,12 +1303,32 @@ export class AetherClockGame implements IGameInstance {
       );
     }
 
+    // Spawn pixel-art afterimage ghosts while dashing, phasing, or recoil-boosting
+    if ((p.dashTimer > 0 || p.phaseTimer > 0) && p.dashGhostTimer <= 0) {
+      p.dashGhostTimer = 0.036;
+      this.ghosts.spawn(
+        'seraphina',
+        p.x,
+        p.y - 2,
+        50,
+        HERO_FRAMES.DASH,
+        p.facing < 0,
+        p.phaseTimer > 0 ? 'ghost_violet' : 'ghost_cyan',
+        0.22
+      );
+    } else if (p.recoilGhostTimer > 0 && p.dashGhostTimer <= 0) {
+      p.dashGhostTimer = 0.045;
+      this.ghosts.spawn('seraphina', p.x, p.y - 2, 50, HERO_FRAMES.DASH, p.facing < 0, 'ghost_gold', 0.18);
+    }
+
     if (p.jumpBuffer > 0) {
       if (p.coyoteTimer > 0 && p.dashTimer <= 0) {
         p.vy = -555;
         p.onGround = false;
         p.coyoteTimer = 0;
         p.jumpBuffer = 0;
+        p.scaleX = 0.84;
+        p.scaleY = 1.18;
         this.fx.spawnBurst(p.x, p.y + p.h / 2, '#cbd5e1', 7, 115);
       } else if (p.onWall !== 0 && this.progression.seals.wall) {
         p.dashTimer = 0;
@@ -1102,12 +1336,17 @@ export class AetherClockGame implements IGameInstance {
         p.vx = -p.onWall * 385;
         p.facing = -p.onWall;
         p.jumpBuffer = 0;
+        p.scaleX = 0.84;
+        p.scaleY = 1.18;
+        triggerHaptic('light');
         this.fx.spawnBurst(p.x + p.onWall * 12, p.y, '#34d399', 10, 155);
       }
     }
 
     const colResult = movePlatformerBody(p, this.world.platforms, dt);
     if (colResult.landed) {
+      p.scaleX = 1.22;
+      p.scaleY = 0.78;
       this.fx.spawnBurst(p.x, p.y + p.h / 2, '#94a3b8', 5, 75);
     }
     if (colResult.hitLockedPhaseGate && !this.progression.seals.phase && this.gateWarnCd <= 0) {
@@ -1115,10 +1354,12 @@ export class AetherClockGame implements IGameInstance {
       this.fx.spawnText(p.x, p.y - 36, 'LOCKED: NEED CRYPT PHASE-SEAL', '#c084fc');
     }
 
-    // Molten Foundry Pit Recovery
+    // Molten Foundry Pit Recovery (sync prevX/prevY so interpolation never streaks across pit)
     if (p.x > 640 && p.x < 1140 && p.y > 495) {
       p.x = 460;
       p.y = 95;
+      p.prevX = 460;
+      p.prevY = 95;
       p.vx = 0;
       p.vy = 0;
       p.dashTimer = 0;
@@ -1127,6 +1368,9 @@ export class AetherClockGame implements IGameInstance {
       this.damagePlayer(18);
       this.fx.spawnText(p.x, p.y - 36, 'SCORCHED BY SMELTER PIT!', '#f97316');
     }
+
+    // Update magnetic pickup orbs
+    this.orbs.update(dt, p.x, p.y, 145, 26, this.onCollectOrb);
 
     // Resolve Desktop Manual Aim OR Mobile Aim-Assist + Right Stick Cadence Fire
     this.updateAimVector(false);
@@ -1154,10 +1398,17 @@ export class AetherClockGame implements IGameInstance {
         this.minimapDirty = true;
         this.updateSealBadges();
         this.camera.addShake(12);
+        this.loop.triggerHitstop(0.045);
+        triggerHaptic('crit');
+        this.screenPulse.trigger(s.color, 0.32, 0.28);
         this.fx.spawnRing(s.x, s.y, 110, s.color, 0.45, 5);
         this.fx.spawnBurst(s.x, s.y, s.color, 30, 270);
         this.fx.spawnText(s.x, s.y - 38, `UNLOCKED: ${s.name}!`, s.color, 1.15);
         p.hp = p.maxHp;
+        if (s.id === 'dash') {
+          p.dashCd = 0;
+          p.dashMaxCd = UPGRADED_DASH_CD;
+        }
         if (s.id === 'kronos') {
           this.triggerVictory();
           return;
@@ -1180,6 +1431,14 @@ export class AetherClockGame implements IGameInstance {
 
       e.hitFlash = Math.max(0, e.hitFlash - dt);
       e.stateTimer = Math.max(0, e.stateTimer - dt);
+
+      // Apply & smoothly damp knockback clamped strictly to enemy platform bounds [minX, maxX]
+      if (Math.abs(e.kbX) > 1) {
+        e.x = Math.max(e.minX, Math.min(e.maxX, e.x + e.kbX * dt));
+        e.kbX *= Math.exp(-12 * dt);
+      } else {
+        e.kbX = 0;
+      }
 
       const dist = Math.sqrt(distSq);
       const dirToPlayer = dx >= 0 ? 1 : -1;
@@ -1339,13 +1598,13 @@ export class AetherClockGame implements IGameInstance {
       }
     }
 
-    // Automaton Molten Ember Orbs
+    // Automaton Molten Ember Orbs & Rapier-Parried Golden Counter-Orbs
     for (let i = this.enemyOrbs.length - 1; i >= 0; i--) {
       const orb = this.enemyOrbs[i];
       const px = orb.x;
       const py = orb.y;
       orb.life -= dt;
-      orb.vy += 180 * dt;
+      orb.vy += (orb.friendly ? 60 : 180) * dt;
       orb.x += orb.vx * dt;
       orb.y += orb.vy * dt;
 
@@ -1353,11 +1612,22 @@ export class AetherClockGame implements IGameInstance {
       for (const w of this.solidWalls) {
         if (segmentIntersectsRect(px, py, orb.x, orb.y, w)) {
           remove = true;
-          this.fx.spawnBurst(orb.x, orb.y, '#f97316', 6, 120);
+          this.fx.spawnBurst(orb.x, orb.y, orb.friendly ? '#fbbf24' : '#f97316', 7, 135);
           break;
         }
       }
-      if (!remove && Math.hypot(p.x - orb.x, p.y - orb.y) < 22) {
+      if (!remove && orb.friendly) {
+        for (let j = this.world.enemies.length - 1; j >= 0; j--) {
+          const e = this.world.enemies[j];
+          if (Math.hypot(e.x - orb.x, e.y - orb.y) < 34) {
+            this.damageEnemy(e, j, orb.dmg, Math.sign(orb.vx || 1) * 340, true);
+            this.fx.spawnRing(orb.x, orb.y, 76, '#fbbf24', 0.3, 4);
+            this.fx.spawnBurst(orb.x, orb.y, '#fef08a', 18, 230);
+            remove = true;
+            break;
+          }
+        }
+      } else if (!remove && Math.hypot(p.x - orb.x, p.y - orb.y) < 22) {
         if (p.invuln <= 0 && p.dashTimer <= 0) {
           this.damagePlayer(orb.dmg);
         }
@@ -1366,8 +1636,9 @@ export class AetherClockGame implements IGameInstance {
       if (remove) this.enemyOrbs.splice(i, 1);
     }
 
-    // Flintlock Bullets — Swept Wall Collision, Range Clamp & Anti-Snipe Engagement Check
+    // Flintlock Bullets — Swept Wall Collision, Destructible Urns, Range Clamp & Anti-Snipe Check
     const tightBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 24);
+    const bulletDmg = Math.round(45 * this.combo.getDamageMult());
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
       const prevX = b.x;
@@ -1396,6 +1667,19 @@ export class AetherClockGame implements IGameInstance {
         }
       }
       if (!remove) {
+        const urnRect = this.tmpUrnRect;
+        for (let uIdx = this.world.urns.length - 1; uIdx >= 0; uIdx--) {
+          const u = this.world.urns[uIdx];
+          urnRect.x = u.x - 13;
+          urnRect.y = u.y - 16;
+          if (segmentIntersectsRect(prevX, prevY, b.x, b.y, urnRect)) {
+            this.shatterUrn(u, uIdx);
+            remove = true;
+            break;
+          }
+        }
+      }
+      if (!remove) {
         const enemyRect = this.tmpEnemyRect;
         for (let j = this.world.enemies.length - 1; j >= 0; j--) {
           const e = this.world.enemies[j];
@@ -1403,7 +1687,7 @@ export class AetherClockGame implements IGameInstance {
           enemyRect.y = e.y - 28;
           if (segmentIntersectsRect(prevX, prevY, b.x, b.y, enemyRect)) {
             if (isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, tightBounds)) {
-              this.damageEnemy(e, j, 45);
+              this.damageEnemy(e, j, bulletDmg, Math.sign(b.vx || 1) * 260);
             } else {
               this.fx.spawnBurst(b.x, b.y, '#94a3b8', 8, 130);
               this.fx.spawnRing(e.x, e.y, 34, '#94a3b8', 0.22, 2);
@@ -1428,27 +1712,55 @@ export class AetherClockGame implements IGameInstance {
       this.lastAmmoPct = ammoPct;
       if (this.hudEls.ammo) this.hudEls.ammo.style.width = `${ammoPct}%`;
     }
+    if (this.touchDashBtn) {
+      setButtonCooldownVisual(this.touchDashBtn, 1 - p.dashCd / Math.max(0.01, p.dashMaxCd));
+    }
+    if (this.touchSlashBtn) {
+      setButtonCooldownVisual(this.touchSlashBtn, 1 - p.slashCd / RAPIER_CD);
+    }
   }
 
-  private damageEnemy(e: CitadelEnemy, idx: number, dmg: number): void {
+  private damageEnemy(e: CitadelEnemy, idx: number, dmg: number, knockX = 0, isCrit = false): void {
     e.hp -= dmg;
-    e.hitFlash = 0.12;
+    e.hitFlash = 0.14;
     e.alerted = true;
     e.loseSightTimer = 3.0;
+    if (knockX !== 0) {
+      e.kbX = knockX * (e.type === 'automaton' ? 0.65 : 1.0);
+    }
     if (e.aiState === 'PATROL') e.aiState = 'CHASE';
-    this.fx.spawnText(e.x, e.y - 26, `-${dmg}`, '#fbbf24');
+    this.fx.spawnText(e.x, e.y - 26, isCrit ? `-${dmg}!` : `-${dmg}`, isCrit ? '#fef08a' : '#fbbf24', isCrit ? 1.12 : 1);
     this.fx.spawnBurst(e.x, e.y, '#f97316', 10, 165);
     if (e.hp <= 0) {
       this.world.enemies.splice(idx, 1);
+      this.combo.registerKill();
+      this.loop.triggerHitstop(0.035);
+      triggerHaptic('crit');
+      this.screenPulse.trigger('#fbbf24', 0.2, 0.18);
       this.camera.addShake(9);
       this.fx.spawnRing(e.x, e.y, 58, '#fde047', 0.3, 4);
       this.fx.spawnBurst(e.x, e.y, '#fde047', 22, 240);
+      // Drop magnetic HP & Shell orbs
+      this.orbs.spawn(e.x - 8, e.y - 4, 'hp', 14);
+      this.orbs.spawn(e.x + 8, e.y - 4, 'shell', 1);
+      if (e.type === 'automaton') {
+        this.orbs.spawn(e.x, e.y - 12, 'hp', 14);
+      }
+      // Foundry Zephyr Seal resets Dash CD instantly on enemy kill
+      if (this.progression.seals.dash) {
+        this.player.dashCd = 0;
+      }
+    } else {
+      triggerHaptic(isCrit ? 'crit' : 'hit');
     }
   }
 
   private damagePlayer(dmg: number): void {
     this.player.hp = Math.max(0, this.player.hp - dmg);
     this.player.invuln = 0.62;
+    this.player.hitFlashTimer = 0.14;
+    triggerHaptic('damage');
+    this.screenPulse.trigger('#ef4444', 0.34, 0.24);
     this.camera.addShake(11);
     this.fx.spawnBurst(this.player.x, this.player.y, '#ef4444', 14, 180);
     if (this.player.hp <= 0) {
@@ -1772,16 +2084,18 @@ export class AetherClockGame implements IGameInstance {
     }
   }
 
-  private render(nowSec: number): void {
+  private render(nowSec: number, renderAlpha = 1): void {
     const ctx = this.gctx.ctx;
-    drawCitadelBackdrop(ctx, this.viewW, this.viewH, this.camera.x, this.camera.y, this.gears, nowSec);
+    const camX = this.camera.getRenderX(renderAlpha);
+    const camY = this.camera.getRenderY(renderAlpha);
+    drawCitadelBackdrop(ctx, this.viewW, this.viewH, camX, camY, this.gears, nowSec);
 
     ctx.save();
-    this.camera.applyTransform(ctx, this.viewW, this.viewH);
+    this.camera.applyTransform(ctx, this.viewW, this.viewH, renderAlpha);
     // Batch nearest-neighbor pixel rendering once for the entire world pass
     ctx.imageSmoothingEnabled = false;
 
-    const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160);
+    const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160, renderAlpha);
     const isLowTier = performanceProfile.getTier() === 'low';
 
     // 1. Gothic Wing Chambers, Recessed Brick Pilasters, Banners & Animated Torches
@@ -1937,7 +2251,16 @@ export class AetherClockGame implements IGameInstance {
       ctx.fillText(s.name, s.x, s.y - 26 + bob);
     }
 
-    // 6. Enemies (frustum culled)
+    // 6. Destructible Aether Urns & Magnetic Pickup Orbs (frustum culled)
+    for (const u of this.world.urns) {
+      if (u.x + 28 < bounds.minX || u.x - 28 > bounds.maxX || u.y + 28 < bounds.minY || u.y - 28 > bounds.maxY) {
+        continue;
+      }
+      drawPixelUrn(ctx, u.x, u.y, u.hitFlash > 0, nowSec);
+    }
+    this.orbs.render(ctx, nowSec, bounds);
+
+    // 7. Enemies (frustum culled)
     for (const e of this.world.enemies) {
       const pad = e.detectRange + 40;
       if (e.x + pad < bounds.minX || e.x - pad > bounds.maxX || e.y + pad < bounds.minY || e.y - pad > bounds.maxY) {
@@ -1946,7 +2269,7 @@ export class AetherClockGame implements IGameInstance {
       drawCitadelEnemy(ctx, e, nowSec);
     }
 
-    // 7. Mobile Aim-Assist Target Lock Reticle (zero-blur)
+    // 8. Mobile Aim-Assist Target Lock Reticle (zero-blur)
     if (this.lockedTarget && !this.input.mouse.active && settingsStore.getAimAssist()) {
       drawTargetLockReticle(
         ctx,
@@ -1958,21 +2281,26 @@ export class AetherClockGame implements IGameInstance {
       );
     }
 
-    // 8. Hero: Seraphina
-    drawSeraphina(
-      ctx,
-      this.player.x,
-      this.player.y,
-      this.player.w,
-      this.player.h,
-      this.player.facing,
-      this.player.aimX,
-      this.player.aimY,
-      nowSec,
-      this.player
-    );
+    // 9. Dash / Phase / Recoil Ghost Trail + Interpolated Pixel-Art Hero: Seraphina
+    this.ghosts.render(ctx);
+    const p = this.player;
+    const renderPx = p.prevX + (p.x - p.prevX) * renderAlpha;
+    const renderPy = p.prevY + (p.y - p.prevY) * renderAlpha;
+    const hOpts = this.heroRenderOpts;
+    hOpts.vx = p.vx;
+    hOpts.vy = p.vy;
+    hOpts.onGround = p.onGround;
+    hOpts.invuln = p.invuln;
+    hOpts.phaseTimer = p.phaseTimer;
+    hOpts.slashTimer = p.slashTimer;
+    hOpts.dashTimer = p.dashTimer;
+    hOpts.attacking = p.slashTimer > 0;
+    hOpts.hitFlash = p.hitFlashTimer > 0;
+    hOpts.scaleX = p.scaleX;
+    hOpts.scaleY = p.scaleY;
+    drawSeraphina(ctx, renderPx, renderPy, p.w, p.h, p.facing, p.aimX, p.aimY, nowSec, hOpts);
 
-    // 9. Musket Slugs & Automaton Molten Ember Orbs (zero-blur halos)
+    // 10. Musket Slugs & Automaton Molten / Parried Counter-Orbs (zero-blur halos)
     for (const b of this.bullets) {
       ctx.fillStyle = 'rgba(245, 158, 11, 0.32)';
       ctx.beginPath();
@@ -1985,22 +2313,46 @@ export class AetherClockGame implements IGameInstance {
     }
 
     for (const orb of this.enemyOrbs) {
-      ctx.fillStyle = 'rgba(234, 88, 12, 0.32)';
-      ctx.beginPath();
-      ctx.arc(orb.x, orb.y, orb.r * 1.9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fb923c';
-      ctx.beginPath();
-      ctx.arc(orb.x, orb.y, orb.r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fef08a';
-      ctx.beginPath();
-      ctx.arc(orb.x, orb.y, orb.r * 0.48, 0, Math.PI * 2);
-      ctx.fill();
+      if (orb.friendly) {
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.36)';
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r * 2.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r * 0.52, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.32)';
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r * 1.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fb923c';
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     this.fx.render(ctx, bounds);
     ctx.restore();
+
+    // 11. Screen-Space Impact Pulse & Kill-Streak Combo Badge (positioned cleanly below wing banner)
+    this.screenPulse.render(ctx, this.viewW, this.viewH);
+    if (this.combo.count >= 2 && this.combo.timer > 0) {
+      ctx.save();
+      ctx.translate(0, this.viewH <= 520 ? 72 : 68);
+      this.combo.renderHud(ctx, this.viewW, this.viewH, nowSec);
+      ctx.restore();
+    }
 
     const minimapInterval = performanceProfile.getMinimapInterval();
     if (this.minimapDirty || this.minimapFrame === 0) {
@@ -2099,6 +2451,10 @@ export class AetherClockGame implements IGameInstance {
     this.loop.stop();
     this.gctx.setTouchControlsVisible(false);
     this.teardownTouchControls();
+    this.ghosts.clear();
+    this.orbs.clear();
+    this.combo.reset();
+    this.screenPulse.clear();
     this.input.destroy();
     this.smelterHeatGrad = null;
     this.gctx.hudRoot.innerHTML = '';

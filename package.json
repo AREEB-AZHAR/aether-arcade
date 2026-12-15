@@ -1,13 +1,14 @@
 {
   "name": "aether-arcade",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Aether Arcade — Unified Cross-Platform Game Platform (Web, Windows, Android) powered by the reusable AetherEngine.",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build:tileset": "node scripts/build-enemy-tileset.mjs",
     "build:world-art": "node scripts/build-world-art.mjs",
+    "build:heroes": "node scripts/build-hero-tileset.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

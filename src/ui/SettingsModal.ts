@@ -88,6 +88,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
     const playerName = settingsStore.getPlayerName();
     const showRange = settingsStore.getShowEnemyRange();
     const aimAssist = settingsStore.getAimAssist();
+    const hapticsEnabled = settingsStore.getHapticsEnabled();
     const qualityMode = settingsStore.getGraphicsQuality();
     const controlStyle = settingsStore.getMobileControlStyle();
     const defs = GAME_KEYBIND_DEFS[activeGame];
@@ -176,6 +177,16 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
               <div class="toggle-sub">Auto-lock onto visible enemies and magnetize touch joystick aim</div>
             </div>
             <input type="checkbox" id="st-aim-assist-toggle" class="toggle-checkbox" ${aimAssist ? 'checked' : ''} />
+          </label>
+        </div>
+
+        <div class="settings-section">
+          <label class="toggle-row" for="st-haptics-toggle">
+            <div>
+              <div class="toggle-title">Haptic Feedback</div>
+              <div class="toggle-sub">Subtle vibration on hits, critical strikes &amp; dashes</div>
+            </div>
+            <input type="checkbox" id="st-haptics-toggle" class="toggle-checkbox" ${hapticsEnabled ? 'checked' : ''} />
           </label>
         </div>
 
@@ -309,6 +320,10 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
 
     overlay.querySelector<HTMLInputElement>('#st-aim-assist-toggle')?.addEventListener('change', (e) => {
       settingsStore.setAimAssist((e.target as HTMLInputElement).checked);
+    });
+
+    overlay.querySelector<HTMLInputElement>('#st-haptics-toggle')?.addEventListener('change', (e) => {
+      settingsStore.setHapticsEnabled((e.target as HTMLInputElement).checked);
     });
 
     overlay.querySelector('#st-open-touch-editor')?.addEventListener('click', () => {

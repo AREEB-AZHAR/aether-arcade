@@ -41,6 +41,27 @@ export function createMoveControlMarkup(
   return `<div id="${id}" data-control-id="${controlId}" class="touch-stick"><div class="stick-knob"></div>${labelSpan}</div>`;
 }
 
+/**
+ * Dirty-checked touch action button cooldown ring visual.
+ * `readyRatio` in [0, 1]: 1 = ready (removes `.on-cooldown`), < 1 = recharging (`--cd-pct`).
+ * Writes DOM attributes only when integer percentage (0..100) changes (zero DOM thrash).
+ */
+export function setButtonCooldownVisual(btn: HTMLElement | null, readyRatio: number): void {
+  if (!btn) return;
+  const clamped = Math.max(0, Math.min(1, readyRatio));
+  const pct = Math.round(clamped * 100);
+  const pctStr = String(pct);
+  if (btn.dataset.cdPct === pctStr) return;
+  btn.dataset.cdPct = pctStr;
+  if (pct >= 100) {
+    btn.classList.remove('on-cooldown');
+    btn.style.removeProperty('--cd-pct');
+  } else {
+    btn.classList.add('on-cooldown');
+    btn.style.setProperty('--cd-pct', `${pct}%`);
+  }
+}
+
 export class InputManager {
   public keys: Record<string, boolean> = {};
   public mouse = { x: 0, y: 0, leftDown: false, rightDown: false, active: false };
@@ -176,6 +197,8 @@ export class InputManager {
 
   /**
    * Binds a virtual analog thumbstick ('move' or 'aim').
+   * For 'move', uses a floating anchor clamped within 18px of the stick center,
+   * tight 3px deadzone, and snappy 34px full-speed throw.
    * Returns a clean unbind callback so live control-style changes never leak listeners.
    */
   public bindVirtualStick(
@@ -185,26 +208,38 @@ export class InputManager {
   ): () => void {
     let sx = 0;
     let sy = 0;
+    let centerX = 0;
+    let centerY = 0;
     let tid: number | null = null;
     const knob = el.querySelector<HTMLElement>('.stick-knob');
+    const maxR = mode === 'move' ? 34 : 40;
+    const deadzone = mode === 'move' ? 3 : 7;
+    const maxAnchorShift = 18;
+    const maxVisualKnobR = 40;
 
     const updateStick = (cx: number, cy: number) => {
       const dx = cx - sx;
       const dy = cy - sy;
       const len = Math.hypot(dx, dy);
-      const maxR = 40;
       const clampedR = Math.min(len, maxR);
-      const nx = len > 5 ? dx / len : 0;
-      const ny = len > 5 ? dy / len : 0;
+      const nx = len > deadzone ? dx / len : 0;
+      const ny = len > deadzone ? dy / len : 0;
 
       if (knob) {
-        knob.style.transform = `translate(${nx * clampedR}px, ${ny * clampedR}px)`;
+        let kx = sx - centerX + nx * clampedR;
+        let ky = sy - centerY + ny * clampedR;
+        const kLen = Math.hypot(kx, ky);
+        if (kLen > maxVisualKnobR) {
+          kx = (kx / kLen) * maxVisualKnobR;
+          ky = (ky / kLen) * maxVisualKnobR;
+        }
+        knob.style.transform = `translate(${kx.toFixed(1)}px, ${ky.toFixed(1)}px)`;
       }
 
       if (mode === 'move') {
-        this.touch.moveX = len > 5 ? dx / Math.max(len, maxR) : 0;
-        this.touch.moveY = len > 5 ? dy / Math.max(len, maxR) : 0;
-      } else if (len > 7) {
+        this.touch.moveX = len > deadzone ? dx / Math.max(len, maxR) : 0;
+        this.touch.moveY = len > deadzone ? dy / Math.max(len, maxR) : 0;
+      } else if (len > deadzone) {
         this.touch.aimX = nx;
         this.touch.aimY = ny;
         this.touch.aiming = true;
@@ -235,10 +270,26 @@ export class InputManager {
           const te = e as TouchEvent;
           te.preventDefault();
           const t = te.changedTouches[0];
+          if (!t) return;
           tid = t.identifier;
           const r = el.getBoundingClientRect();
-          sx = r.left + r.width / 2;
-          sy = r.top + r.height / 2;
+          centerX = r.left + r.width / 2;
+          centerY = r.top + r.height / 2;
+          if (mode === 'move') {
+            const offX = t.clientX - centerX;
+            const offY = t.clientY - centerY;
+            const offLen = Math.hypot(offX, offY);
+            if (offLen > maxAnchorShift) {
+              sx = centerX + (offX / offLen) * maxAnchorShift;
+              sy = centerY + (offY / offLen) * maxAnchorShift;
+            } else {
+              sx = t.clientX;
+              sy = t.clientY;
+            }
+          } else {
+            sx = centerX;
+            sy = centerY;
+          }
           el.classList.add('active');
           updateStick(t.clientX, t.clientY);
         },

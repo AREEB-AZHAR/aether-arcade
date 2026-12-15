@@ -2,7 +2,7 @@
 
 **One unified codebase. One reusable game engine (`AetherEngine`). Three handcrafted realms playable across Web, Windows, and Android — with live global speedrun leaderboards powered by Firebase.**
 
-**Play Live on Firebase Hosting:** **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** · **Current Release:** `v1.4.0`
+**Play Live on Firebase Hosting:** **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** · **Current Release:** `v1.5.0`
 
 ![Aether Arcade Minimalist Home Screen](docs/screenshots/home-screen.png)
 
@@ -10,29 +10,52 @@
 
 ## Overview & How It Runs
 
-**Aether Arcade** (`v1.4.0`) powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher hosted live at **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)**. Each realm runs on its own dedicated HTML page with a full-bleed gameplay loading screen, handcrafted pixel-art parallax worlds & tile atlases, an animated enemy tileset, sculpted UI controls, platform-aware desktop + mobile inputs, a two-phase slow-motion Victory & FLIP rank-up celebration, and real-time Cloud Firestore leaderboards shared across Web and Android.
+**Aether Arcade** (`v1.5.0`) powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher hosted live at **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)**. Each realm runs on its own dedicated HTML page with a full-bleed gameplay loading screen, handcrafted pixel-art parallax worlds & tile atlases, animated pixel-art hero & enemy tilesets, 60Hz/90Hz/120Hz interpolated camera & hero rendering, visceral combat juice, sculpted UI controls, platform-aware desktop + mobile inputs, a two-phase slow-motion Victory & FLIP rank-up celebration, and real-time Cloud Firestore leaderboards shared across Web and Android.
+
+### Smoothness, Pixel-Art Heroes, Combat Juice & Android Game Mode (`v1.5.0`)
+- **60Hz / 90Hz / 120Hz Render Interpolation (`GameLoop.ts`, `Camera.ts`)** — Fixed `60Hz` physics simulation emits normalized `renderAlpha` to smooth camera tracking (`prevX/prevY` -> `getRenderX/Y(renderAlpha)`) and hero/projectile positions across all three games, eliminating double-frame judder on high-refresh displays.
+- **Animated Pixel-Art Heroes (`HeroTileset.ts`, `public/assets/heroes-tileset.png`, `SpriteRenderer.ts`)** — Handcrafted `192×96` 6-frame `32×32` sprite sheet for **Vaelen**, **Seraphina**, and **Kaelen** (`idle_0`, `idle_1`, `run_0`, `run_1`, `attack`, `dash`) with pre-baked flash/phase/ghost variants, landing & jump squash-and-stretch, zero per-frame `CanvasGradient` calls, and solid cardinal-tick detection rings (no giant CPU-tessellated `setLineDash` arcs).
+- **Shared Combat Juice (`CombatJuice.ts`)** — Zero-GC `GhostTrail` dash/roll afterimages, `32–42ms` micro-hitstop on kills/crits/parries, damped enemy knockback, `ComboTracker` momentum streak HUD (`×2`–`×8` damage & speed aura), `MagneticOrbPool` HP/Mana/Shell/Trap drops, zero-blur `ScreenPulse` edge vignettes, pixel destructible props (`drawPixelUrn`, `drawPixelCrate`), and toggleable Android **Haptic Feedback**.
+- **Signature Realm Gameplay Upgrades** — *Aether-Clock Citadel*: instant Second-1 baseline 8-way Quick-Dash (Foundry Seal upgrades to Hyper-Dash + instant CD reset on Rapier hit/kill), Rapier Orb Parry (`80` crit dmg), and 8 destructible Aether Urns; *Runeslinger*: Elemental Combo Reactions (**Thermal Shatter**, **Overload** chain lightning, **Superconduct** shield break) + tapered spell comet trails; *Chrono-Siege*: live golden **`⚡ YANK CRIT!`** tether gleam, **`1.5×`** backstab crits, 6 destructible Supply Crates, and Rim Outpost Compass Chevrons.
+- **Mobile Controls & Native Android Game Mode (`InputManager.ts`, `MainActivity.java`, `AndroidManifest.xml`)** — Floating-anchor left thumbstick (`18px` max anchor shift, `3px` deadzone, `34px` full-speed throw), dirty-checked radial cooldown rings on mobile action buttons (`DASH`, `ROLL`, `RAPIER`, `YANK`), `android:appCategory="game"`, `FLAG_KEEP_SCREEN_ON`, `OVER_SCROLL_NEVER`, disabled WebView long-click selection, and `versionCode 2` / `versionName "1.5.0"`.
 
 ### Cloud Leaderboards, Minimalist Hub & Victory Experience (`v1.4.0`)
 - **Cloud Firestore Leaderboard & Anonymous Auth (`src/firebase/LeaderboardService.ts`, `src/firebase/firebaseConfig.ts`, `firestore.rules`, `firestore.indexes.json`)** — Shared live between the Firebase Hosting web app and the Android APK. Signs players in transparently via Firebase Anonymous Auth, records each realm's fastest stage completion time (`bestTimeMs` ascending, `leaderboards/{gameId}/entries/{uid}`), computes exact global rank via `getCountFromServer()`, enforces monotonic best-time & schema validation in `firestore.rules`, and falls back gracefully to local cache when offline.
-- **Minimalist Main Menu & Player Game ID (`HomeScreen.ts`, `PlayerNameModal.ts`, `SettingsModal.ts`, `version.ts`)** — Focused entry menu featuring **`▶ Play`**, **`🏆 Leaderboard`**, **`⚙ Settings`**, a subtle player Game ID pill, and a corner version badge (`v1.4.0`). New players pick or randomize their arcade handle once in the startup **Choose Your Game ID** modal (and can rename it anytime in **Settings**), eliminating name-input clutter on game-end modals.
+- **Minimalist Main Menu & Player Game ID (`HomeScreen.ts`, `PlayerNameModal.ts`, `SettingsModal.ts`, `version.ts`)** — Focused entry menu featuring **`▶ Play`**, **`🏆 Leaderboard`**, **`⚙ Settings`**, a subtle player Game ID pill, and a corner version badge (`v1.5.0`). New players pick or randomize their arcade handle once in the startup **Choose Your Game ID** modal (and can rename it anytime in **Settings**), eliminating name-input clutter on game-end modals.
 - **Dedicated Global Realm Leaderboard Tab (`LeaderboardScreen.ts`)** — Hub screen with realm tabs (**Runeslinger**, **Aether-Clock Citadel**, **Chrono-Siege**), live cloud standings, top-3 podium badges, current player highlight, and personal best summary card.
 - **Two-Phase Slow-Motion Victory & FLIP Rank-Up Sequence (`VictoryOverlay.ts`, `public/assets/victory-conquered.png`)** — Winning any realm triggers a **2.4s 20% slow-motion** celebration (`triggerSlowMo(2.4, 0.2)`) showcasing the handcrafted nearest-neighbor pixel-art **CONQUERED** crest over the live battlefield, followed by the Victory modal displaying total completion time, personal best status, exact global cloud rank, and a smooth **FLIP** (`First -> Last -> Invert -> Play`) moving-up-the-leaderboard animation listing surpassed rivals.
 
 ### Shared Engine Architecture (`src/engine/` — `AetherEngine`)
 - **`PerformanceProfile.ts`** — Adaptive mobile & desktop quality manager (`Auto` | `Performance` | `Balanced` | `High`) with hardware detection, a zero-allocation 90-frame rolling frame-time monitor that steps down cleanly if average frame time exceeds `22ms` (`< 45 FPS`), dynamic canvas DPR caps (`1.0x` on Performance, `1.25x` on mobile Balanced, `1.5x` on desktop Balanced, `<= 2.0x` on High), parallax layer budgets, particle scaling, and ~`10–20 Hz` minimap cadence intervals.
-- **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with **true `requestAnimationFrame` halting** while paused, inside modals, or when the tab is hidden (`visibilitychange`), **Chrono-Forge Bullet-Time** scaling, single-frame repainting, and post-resume warmed frame-time reporting to `PerformanceProfile`.
-- **`Camera.ts`** — Decoupled world-space camera with **Aim-Lead interpolation**, **720p virtual viewport scaling**, exponential spring-damper screen shake, and zero-allocation **frustum culling bounds (`getVisibleBounds`)** so off-screen worlds, enemies, projectiles, and particles never waste draw calls.
-- **`InputManager.ts` & `Platform.ts`** — Startup desktop vs. mobile detection (`Capacitor.isNativePlatform()` + media pointer queries), landscape lock (`sensorLandscape` on Android + rotate-to-landscape guard on mobile browsers), and clean per-control unbinders supporting both **Analog Thumbstick** and classic 8-way **Tactile D-Pad** (`bindDirectionalPad` + `createMoveControlMarkup`) with smooth thumb-sliding. Touch controls stay **hidden on Intro, Pause, Settings, Victory, and Defeat modals** and appear strictly during active gameplay or Customize HUD.
-- **`SettingsStore.ts`, `SettingsModal.ts` & `TouchLayoutEditor.ts`** — Persistent **Graphics Quality** selector (`Auto` | `Performance` | `Balanced` | `High`), live **Mobile Movement Controls** toggle (**Joystick ↔ D-Pad**), **Mobile Aim Assist** toggle, per-game **Keyboard Keybinds** (with dynamic in-game key legends), **Drag-and-Drop HUD, Map & Touch Controls Customizer** (reposition & resize the Minimap/Radar `70%–145%` plus every virtual stick, D-Pad, and button with viewport-edge clamping), and a one-click **Show/Hide Enemy Detection Range** toggle.
-- **`CombatUtils.ts`** — Shared visibility-gated combat rules (`isEnemyEngageable` blocking off-screen and out-of-aggro sniping), magnetic mobile aim-assist & idle target auto-lock (`resolveAimAssist`), crisp zero-blur animated corner-bracket target reticle (`drawTargetLockReticle`), and 8-directional input snapping (`snap8Direction` with wider `50°` cardinal cones and `40°` diagonals).
+- **`GameLoop.ts`** — Fixed `60Hz` physics simulation loop with **60Hz/90Hz/120Hz `renderAlpha` interpolation**, **true `requestAnimationFrame` halting** while paused, inside modals, or when the tab is hidden (`visibilitychange`), **Chrono-Forge Bullet-Time** scaling, `32–42ms` combat micro-hitstop, single-frame repainting, and post-resume warmed frame-time reporting to `PerformanceProfile`.
+- **`Camera.ts`** — Decoupled world-space camera with **Aim-Lead & `renderAlpha` sub-frame interpolation (`prevX/prevY`, `getRenderX/Y`)**, **720p virtual viewport scaling**, exponential spring-damper screen shake, and zero-allocation **frustum culling bounds (`getVisibleBounds`)** so off-screen worlds, enemies, projectiles, and particles never waste draw calls.
+- **`InputManager.ts` & `Platform.ts`** — Startup desktop vs. mobile detection (`Capacitor.isNativePlatform()` + media pointer queries), landscape lock (`sensorLandscape` on Android + rotate-to-landscape guard on mobile browsers), **floating-anchor left thumbstick** (`18px` clamp, `3px` deadzone, `34px` throw), **dirty-checked radial cooldown rings** (`setButtonCooldownVisual`), and classic 8-way **Tactile D-Pad** (`bindDirectionalPad` + `createMoveControlMarkup`). Touch controls stay **hidden on Intro, Pause, Settings, Victory, and Defeat modals** and appear strictly during active gameplay or Customize HUD.
+- **`SettingsStore.ts`, `SettingsModal.ts` & `TouchLayoutEditor.ts`** — Persistent **Player Game ID**, **Graphics Quality** selector (`Auto` | `Performance` | `Balanced` | `High`), live **Mobile Movement Controls** toggle (**Joystick ↔ D-Pad**), **Mobile Aim Assist** & **Haptic Feedback** toggles, per-game **Keyboard Keybinds**, **Drag-and-Drop HUD, Map & Touch Controls Customizer** (reposition & resize the Minimap/Radar `70%–145%` plus every virtual stick, D-Pad, and button with viewport-edge clamping), and a one-click **Show/Hide Enemy Detection Range** toggle.
+- **`CombatUtils.ts` & `CombatJuice.ts`** — Shared visibility-gated combat rules (`isEnemyEngageable` blocking off-screen sniping), magnetic mobile aim-assist (`resolveAimAssist`), crisp animated target reticle (`drawTargetLockReticle`), 8-way snapping (`snap8Direction`), zero-GC `GhostTrail` afterimages, `MagneticOrbPool` pickups, `ComboTracker` HUD & damage/speed multiplier, `ScreenPulse` edge vignettes, `triggerHaptic`, and pixel destructible props (`drawPixelUrn`, `drawPixelCrate`).
 - **`Physics.ts`** — Reusable 2D platformer AABB solver (one-way brass grates, wall-cling, coyote time, jump buffering, phase-gates), circle-vs-rect & circle-vs-circle obstacle collision, swept segment-vs-rect projectile checks, and an epsilon-guarded **Slab-Method Ray-AABB Line-of-Sight raycaster** (staggered across ticks for active enemies only; distant off-screen enemies sleep via fast squared-distance culling).
 - **`WorldArt.ts`** — Strictly lazy per-game pixel-art world loader (`loadTheme(theme)` loads ONLY the active game's 4 PNGs — 3 seamless `320×180` parallax layers + 1 `256×64` tile atlas — and `unloadAll()` frees GPU VRAM on exit), with cached integer pre-scaled parallax canvases cropped strictly to the visible viewport, exact-bounds tiled walls (`drawTiledWall`), single-tile blits (`drawTile`), and `WeakMap`-cached offscreen `CanvasPattern` fills (`getPattern`).
-- **`EnemyTileset.ts`** — Pixel-art sprite-sheet loader & animator (`public/assets/enemies-tileset.png`, `32×32` tiles, 10 enemy archetypes × 4 animation frames) with nearest-neighbor scaling (`imageSmoothingEnabled = false`), pre-baked offscreen **Hit-Flash** & **Frost-Chill** variants, and `whenReady()` loading synchronization.
-- **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Zero-per-frame-gradient scaling pixel-art parallax worlds, cached static vignettes & Hub sky layers (DPR capped to `1` and `30 FPS` throttled on mobile), illustrated heroes (**Vaelen**, **Seraphina**, **Kaelen**), zero-blur translucent glow halos, and crisp attack windup telegraphs.
+- **`HeroTileset.ts` & `EnemyTileset.ts`** — Pixel-art sprite-sheet loaders & animators (`public/assets/heroes-tileset.png`, `192×96`, 3 heroes × 6 frames @ `32×32` with pre-baked flash, phase, and cyan/gold/emerald/violet ghost variants; `public/assets/enemies-tileset.png`, `128×320`, 10 enemy archetypes × 4 frames @ `32×32` with hit-flash & frost-chill variants), nearest-neighbor scaling (`imageSmoothingEnabled = false`), and `whenReady()` loading synchronization.
+- **`BackgroundRenderer.ts` & `SpriteRenderer.ts`** — Zero-per-frame-gradient scaling pixel-art parallax worlds, cached static vignettes & Hub sky layers (DPR capped to `1` and `30 FPS` throttled on mobile), animated pixel-art heroes (**Vaelen**, **Seraphina**, **Kaelen**) with layered weapon/aim cues, lightweight solid detection rings with cardinal ticks, zero-blur translucent glow halos, and crisp attack windup telegraphs.
 - **`ParticleSystem.ts`** — Zero-GC fixed-capacity pre-allocated pools (`300` particles / `48` rings / `40` floating texts) with O(1) swap-pop removal, integer `fillRect` particles, frustum culling, and `PerformanceProfile`-scaled burst caps.
-- **Opaque Hardware-Accelerated Rendering (`GameShell.ts` & `MainActivity.java`)** — Acquires an opaque `2d` canvas (`{ alpha: false }`), dynamically rescales canvas DPR on quality shifts, dirty-checks HUD DOM writes, throttles minimap/radar redraws to ~`10–20 Hz`, and locks `View.LAYER_TYPE_HARDWARE` on Android's Capacitor `WebView`.
-- **Dedicated Multi-Page Game Loader (`src/pages/` & `src/ui/LoadingScreen.ts`)** — Each title runs on its own standalone page (`runeslinger.html`, `aether-clock.html`, `chrono-siege.html`) with a full-bleed gameplay image Loading Screen while lazily preloading `enemyTileset` + the active game's `worldArt` theme.
+- **Opaque Hardware-Accelerated Rendering & Android Game Mode (`GameShell.ts`, `MainActivity.java`, `AndroidManifest.xml`)** — Acquires an opaque `2d` canvas (`{ alpha: false }`), dynamically rescales canvas DPR on quality shifts, dirty-checks HUD DOM writes, throttles minimap/radar redraws to ~`10–20 Hz`, declares `android:appCategory="game"`, keeps the screen awake (`FLAG_KEEP_SCREEN_ON`), disables WebView overscroll & long-press selection, and locks `View.LAYER_TYPE_HARDWARE` on Android's Capacitor `WebView`.
+- **Dedicated Multi-Page Game Loader (`src/pages/` & `src/ui/LoadingScreen.ts`)** — Each title runs on its own standalone page (`runeslinger.html`, `aether-clock.html`, `chrono-siege.html`) with a full-bleed gameplay image Loading Screen while lazily preloading `heroTileset`, `enemyTileset`, `victory-conquered.png`, and the active game's `worldArt` theme.
 - **Flexible Fixed-Container Game Grid (`src/ui/MenuScreen.ts`)** — Every game card keeps a fixed container size (`312px × 438px`, clamped safely on narrow phones) while the column count scales automatically from 1 column on phones to 3+ columns on desktop/ultrawide screens.
+
+---
+
+## Hero Pixel-Art Tileset (`public/assets/heroes-tileset.png`)
+
+All three playable heroes animate from a handcrafted `192×96` transparent RGBA sprite sheet (`32×32` per tile, 6 animation frames per row: `idle_0`, `idle_1`, `run_0`, `run_1`, `attack`, `dash`) with crisp 1px dark outlines and pre-baked hit-flash, phase-shift, and tinted dash-ghost variants:
+
+| Row | Key | Hero | Realm |
+| :---: | :--- | :--- | :--- |
+| 0 | `vaelen` | **Vaelen**, Oathbound Arcanist | Runeslinger: Shattered Isles |
+| 1 | `seraphina` | **Seraphina**, Chrono-Dragoon | Aether-Clock Citadel |
+| 2 | `kaelen` | **Kaelen**, Valley Ranger | Chrono-Siege: The Last Bastion |
+
+<p align="center">
+  <img src="docs/screenshots/heroes-tileset-sheet.png" alt="Aether Arcade Hero Pixel-Art Tileset Sheet (Vaelen, Seraphina, Kaelen)" width="576" />
+</p>
 
 ---
 
@@ -88,7 +111,7 @@ All 10 monster archetypes across the three games animate from a single `128×320
 | Runeslinger: Shattered Isles | Aether-Clock Citadel | Chrono-Siege: The Last Bastion |
 | :---: | :---: | :---: |
 | ![Runeslinger](docs/screenshots/game-runeslinger.png) | ![Aether-Clock Citadel](docs/screenshots/game-aether-clock.png) | ![Chrono-Siege](docs/screenshots/game-chrono-siege.png) |
-| **Hero:** Vaelen *(Oathbound Arcanist)*<br/>3-slot modular spell forge (Core + Form + Catalyst), 25% Bullet-Time rune swapping, pixel-art astral sky-islands, light bridges, telegraphed Shrine Wardens & Arch-Runesmith boss. | **Hero:** Seraphina *(Chrono-Dragoon)*<br/>120-second time-loop Metroidvania across 5 gothic cathedral wings with full 8-directional Air-Dash/Phase-Shift, Flintlock Recoil-Jumps, dual-stick mobile aiming, Rapier Shell-Siphoning & 4 loop-persistent Seals. | **Hero:** Kaelen *(Valley Tether-Warden)*<br/>Highland fortress bastion with enchanted Tether-Crossbow, `1.25x` backstab yank slicing, active telegraphed Raider lunges & Bulwark shield-bash slams, Alchemical Barrels, Spike Traps & Outpost liberation. |
+| **Hero:** Vaelen *(Oathbound Arcanist)*<br/>3-slot modular spell forge (Core + Form + Catalyst), Elemental Combo Reactions (**Thermal Shatter**, **Overload**, **Superconduct**), tapered comet trails, 25% Bullet-Time rune swapping, pixel-art astral sky-islands & Arch-Runesmith boss. | **Hero:** Seraphina *(Chrono-Dragoon)*<br/>120-second time-loop Metroidvania across 5 gothic cathedral wings with instant Second-1 8-way Quick-Dash (upgraded to reset-on-kill Hyper-Dash), Rapier Orb Parry (`80` crit dmg), destructible Aether Urns, Flintlock Recoil-Jumps & 4 loop-persistent Seals. | **Hero:** Kaelen *(Valley Tether-Warden)*<br/>Highland fortress bastion with enchanted Tether-Crossbow, golden **`⚡ YANK CRIT!`** `1.5×` backstab slicing, destructible Supply Crates, Rim Outpost Compass Chevrons, telegraphed Raider & Bulwark combat, Alchemical Barrels & Spike Traps. |
 
 ### Mobile Landscape Controls — Joystick vs. D-Pad & Performance Mode (844×390)
 | Virtual Twin-Stick (Joystick Mode) | Classic 8-Way D-Pad (Performance Mode) |
@@ -121,6 +144,8 @@ aether-arcade/
 │   │   ├── tiles-citadel.png                  # 256x64 (8x2 @ 32x32) cathedral wall, grate, torch & lava atlas
 │   │   ├── tiles-siege.png                    # 256x64 (8x2 @ 32x32) bastion wall, road, tree & barrel atlas
 │   │   ├── world-art.json                     # Manifest indexing all 12 world PNGs & 48 named tiles
+│   │   ├── heroes-tileset.png                 # 192x96 pixel-art hero sprite sheet (3x6 @ 32x32)
+│   │   ├── heroes-tileset.json                # Hero sprite atlas metadata
 │   │   ├── enemies-tileset.png                # 128x320 pixel-art enemy sprite sheet (10x4 @ 32x32)
 │   │   ├── enemies-tileset.json               # Sprite atlas metadata
 │   │   ├── victory-conquered.png              # 320x112 handcrafted pixel-art CONQUERED crest banner
@@ -130,28 +155,31 @@ aether-arcade/
 │   ├── icon.svg                               # App icon
 │   └── manifest.webmanifest                   # Web app manifest
 ├── scripts/
+│   ├── build-hero-tileset.mjs                 # Reproducible pixel-art hero sprite sheet generator
 │   ├── build-enemy-tileset.mjs                # Reproducible pixel-art enemy tileset generator
 │   ├── build-world-art.mjs                    # Reproducible pixel-art parallax & tile atlas compiler
 │   └── build-victory-banner.mjs               # Reproducible pixel-art CONQUERED crest generator
 ├── src/
-│   ├── version.ts                             # App release version constant (v1.4.0)
+│   ├── version.ts                             # App release version constant (v1.5.0)
 │   ├── firebase/
 │   │   ├── firebaseConfig.ts                  # Firebase Web SDK config + VITE_FIREBASE_* env overrides
 │   │   └── LeaderboardService.ts              # Anonymous Auth, Firestore standings, rank count & cache
 │   ├── engine/                                # Shared reusable AetherEngine
 │   │   ├── types.ts                           # IGameInstance, GameMetadata & GameContext primitives
 │   │   ├── PerformanceProfile.ts              # Adaptive mobile/desktop quality tiers, DPR & frame monitor
-│   │   ├── GameLoop.ts                        # Fixed 60Hz loop, Bullet-Time, Slow-Mo & frame telemetry
-│   │   ├── Camera.ts                          # Aim-Lead, 720p virtual scaling & shake
-│   │   ├── InputManager.ts                    # Keyboard, Mouse, Gamepad, Twin-Sticks & 8-way D-Pad
+│   │   ├── GameLoop.ts                        # Fixed 60Hz loop, renderAlpha interpolation & Bullet-Time
+│   │   ├── Camera.ts                          # Aim-Lead, sub-frame interpolation, 720p scaling & shake
+│   │   ├── InputManager.ts                    # Floating-anchor stick, cooldown rings, D-Pad & Gamepad
 │   │   ├── Platform.ts                        # Startup Desktop vs. Mobile detection
 │   │   ├── Physics.ts                         # Platformer, obstacle & Line-of-Sight raycast utilities
 │   │   ├── CombatUtils.ts                     # Engagement range guard, mobile aim-assist, reticle & 8-way snap
+│   │   ├── CombatJuice.ts                     # GhostTrail, MagneticOrbPool, ComboTracker, ScreenPulse, haptics
 │   │   ├── ParticleSystem.ts                  # Zero-GC pooled sparks, shockwaves & floating callouts
 │   │   ├── WorldArt.ts                        # Lazy theme loader, cropped pre-scaled parallax & tile atlas
+│   │   ├── HeroTileset.ts                     # Pixel-art hero tileset loader & pre-baked tint/ghost variants
 │   │   ├── EnemyTileset.ts                    # Pixel-art enemy tileset loader & animator
 │   │   ├── BackgroundRenderer.ts              # Pre-baked Hub + 3 zero-gradient scaling parallax backdrops
-│   │   └── SpriteRenderer.ts                  # Illustrated heroes, tileset enemies & telegraphs
+│   │   └── SpriteRenderer.ts                  # Zero-gradient pixel-art heroes, enemies & solid range rings
 │   ├── pages/                        # Standalone game page bootstraps
 │   │   ├── bootGamePage.ts           # Shared loading-screen & GameShell bootstrapper
 │   │   ├── runeslinger.ts
@@ -213,6 +241,9 @@ npm run preview
 # Build and deploy Firestore rules/indexes + live site to https://aether-arcade-realms.web.app
 npm run firebase:deploy
 
+# Regenerate the pixel-art hero tileset (if editing scripts/build-hero-tileset.mjs)
+npm run build:heroes
+
 # Regenerate the pixel-art enemy tileset (if editing scripts/build-enemy-tileset.mjs)
 npm run build:tileset
 
@@ -259,6 +290,15 @@ The compiled debug APK outputs to `android/app/build/outputs/apk/debug/app-debug
 ---
 
 ## Recent Updates
+- **Pixel-Art Animated Heroes, 60/90/120Hz Interpolation, Combat Juice, Signature Gameplay Upgrades & Native Android Game Mode (`v1.5.0`):**
+  - **60Hz / 90Hz / 120Hz Sub-Frame Render Interpolation (`GameLoop.ts`, `Camera.ts` & all 3 games):** Added fixed-timestep `renderAlpha` interpolation across `GameLoop.ts`, `Camera.ts` (`prevX/prevY`, `getRenderX/Y(alpha)`), and all three realms to eliminate 60Hz/90Hz/120Hz frame-skip judder completely.
+  - **Zero-Gradient Sprite Pipeline & Animated Pixel-Art Heroes (`HeroTileset.ts`, `SpriteRenderer.ts`, `scripts/build-hero-tileset.mjs`):** Replaced flat vector hero bodies with a handcrafted `192×96` 6-frame `32×32` pixel-art sprite sheet (`public/assets/heroes-tileset.png`) for **Vaelen**, **Seraphina**, and **Kaelen** (`idle_0/1`, `run_0/1`, `attack`, `dash`), complete with pre-baked flash/phase/ghost variants, landing & jump squash-and-stretch, zero per-frame `createRadialGradient`/`createLinearGradient` calls, and lightweight solid cardinal-tick detection rings (removing giant CPU-tessellated `setLineDash` circles).
+  - **Shared Combat Juice & Mobile Feel (`CombatJuice.ts`, `InputManager.ts`, `SettingsModal.ts`, `styles.css`):** Added `32–42ms` micro-hitstop on kills/crits/parries, smoothly damped enemy knockback, `GhostTrail` tinted dash afterimages, `ComboTracker` momentum streak HUD (`×2`–`×8` damage & speed aura), `MagneticOrbPool` HP/Mana/Shell/Trap drops, zero-blur `ScreenPulse` edge vignettes, floating-anchor left thumbstick (`18px` clamp, `3px` deadzone, `34px` throw), live radial cooldown rings (`setButtonCooldownVisual`) on mobile action buttons (`DASH`, `ROLL`, `RAPIER`, `YANK`), and a toggleable **Haptic Feedback** setting.
+  - **Signature Realm Gameplay Upgrades:**
+    * *Aether-Clock Citadel:* Instant Second-1 baseline 8-way Quick-Dash (upgraded by the Foundry Seal to Hyper-Dash with instant CD reset on Rapier hit/kill), Rapier Orb Parry (`80` crit dmg), and 8 destructible pixel Aether Urns.
+    * *Runeslinger: Shattered Isles:* Elemental Combo Reactions (**Thermal Shatter** Frost+Ember AoE blast, **Overload** Burning+Volt chain lightning, **Superconduct** Frost+Volt Aegis shield break) and tapered glowing spell comet trails.
+    * *Chrono-Siege: The Last Bastion:* Live golden **`⚡ YANK CRIT!`** tether gleam when flanking enemies, upgraded **`1.5×`** backstab crits, 6 destructible Supply Crates, and off-screen Rim Outpost Compass Chevrons.
+  - **Native Android Game Mode (`AndroidManifest.xml`, `MainActivity.java`, `android/app/build.gradle`):** Added `android:appCategory="game"`, `FLAG_KEEP_SCREEN_ON`, `OVER_SCROLL_NEVER`, disabled WebView long-click selection, and bumped Android metadata to `versionCode 2` / `versionName "1.5.0"`.
 - **Firebase Hosting, Live Cloud Firestore Leaderboards, Minimalist Main Menu & Two-Phase Slow-Mo Victory Sequence (`v1.4.0`):**
   - **Live Firebase Hosting & Shared Cloud Firestore Leaderboard (`src/firebase/`, `firebase.json`, `firestore.rules`, `firestore.indexes.json`):** Deployed the multi-page web build live to **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** with Firebase Anonymous Auth and Cloud Firestore (`leaderboards/{gameId}/entries/{uid}`), shared in real time between the web build and the Android APK. Tracks fastest stage completion time (`bestTimeMs` ascending) with exact cloud rank via `getCountFromServer()`, owner-scoped monotonic best-time security rules, composite indexing (`bestTimeMs ASC, updatedAt ASC`), and seamless offline local fallback.
   - **Minimalist Main Menu, Player Game ID & Dedicated Leaderboard Tab (`HomeScreen.ts`, `PlayerNameModal.ts`, `SettingsModal.ts`, `LeaderboardScreen.ts`, `version.ts`):** Streamlined the landing screen to **`▶ Play`**, **`🏆 Leaderboard`**, **`⚙ Settings`**, a subtle player Game ID pill, and a corner `v1.4.0` version badge. Added a first-launch **Choose Your Game ID** modal (with validation & random heroic handle generator) plus a Settings rename editor so game-end screens stay completely free of name input boxes. Added the dedicated **`🏆 Leaderboard`** Hub tab for browsing live global standings across all three realms.

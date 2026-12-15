@@ -17,6 +17,8 @@ export interface VisibleBounds {
 export class Camera {
   public x = 0;
   public y = 0;
+  public prevX = 0;
+  public prevY = 0;
   public zoom = 1;
   private shakeTrauma = 0;
   private offsetX = 0;
@@ -31,9 +33,25 @@ export class Camera {
   public snapTo(x: number, y: number): void {
     this.x = x;
     this.y = y;
+    this.prevX = x;
+    this.prevY = y;
     this.shakeTrauma = 0;
     this.offsetX = 0;
     this.offsetY = 0;
+  }
+
+  /** Capture current camera coordinates as previous-tick state for render interpolation */
+  public capturePrev(): void {
+    this.prevX = this.x;
+    this.prevY = this.y;
+  }
+
+  public getRenderX(alpha = 1): number {
+    return this.prevX + (this.x - this.prevX) * alpha;
+  }
+
+  public getRenderY(alpha = 1): number {
+    return this.prevY + (this.y - this.prevY) * alpha;
   }
 
   public addShake(amount: number): void {
@@ -49,6 +67,9 @@ export class Camera {
     dt: number,
     damping = 8.0
   ): void {
+    this.prevX = this.x;
+    this.prevY = this.y;
+
     const tx = targetX + aimX * lookAhead;
     const ty = targetY + aimY * lookAhead;
     const factor = Math.min(1, dt * damping);
@@ -71,26 +92,40 @@ export class Camera {
     return clamp(raw * 1.08, 0.52, 1.32) * this.zoom;
   }
 
-  public applyTransform(ctx: CanvasRenderingContext2D, viewW: number, viewH: number): number {
+  public applyTransform(
+    ctx: CanvasRenderingContext2D,
+    viewW: number,
+    viewH: number,
+    alpha = 1
+  ): number {
     const scale = this.computeScale(viewW, viewH);
+    const rx = this.getRenderX(alpha);
+    const ry = this.getRenderY(alpha);
     ctx.translate(
       Math.round(viewW / 2 + this.offsetX),
       Math.round(viewH / 2 + this.offsetY)
     );
     ctx.scale(scale, scale);
-    ctx.translate(-this.x, -this.y);
+    ctx.translate(-rx, -ry);
     return scale;
   }
 
   /** Reuses an internal bounds object (zero GC) for fast camera frustum culling */
-  public getVisibleBounds(viewW: number, viewH: number, padding = 120): VisibleBounds {
+  public getVisibleBounds(
+    viewW: number,
+    viewH: number,
+    padding = 120,
+    alpha = 1
+  ): VisibleBounds {
     const scale = this.computeScale(viewW, viewH);
     const halfW = viewW / (2 * scale) + padding;
     const halfH = viewH / (2 * scale) + padding;
-    this.boundsOut.minX = this.x - halfW;
-    this.boundsOut.maxX = this.x + halfW;
-    this.boundsOut.minY = this.y - halfH;
-    this.boundsOut.maxY = this.y + halfH;
+    const rx = this.getRenderX(alpha);
+    const ry = this.getRenderY(alpha);
+    this.boundsOut.minX = rx - halfW;
+    this.boundsOut.maxX = rx + halfW;
+    this.boundsOut.minY = ry - halfH;
+    this.boundsOut.maxY = ry + halfH;
     return this.boundsOut;
   }
 

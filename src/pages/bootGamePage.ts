@@ -1,6 +1,7 @@
 import '../ui/styles.css';
 
 import { enemyTileset } from '../engine/EnemyTileset';
+import { heroTileset } from '../engine/HeroTileset';
 import { performanceProfile } from '../engine/PerformanceProfile';
 import { initPlatformDetection, requestLandscapeOrientation } from '../engine/Platform';
 import type { GameRegistryEntry } from '../engine/types';
@@ -69,6 +70,7 @@ export function bootStandaloneGamePage(entry: GameRegistryEntry): void {
   let assetsReady = false;
   const preloadPromise = Promise.all([
     enemyTileset.whenReady(),
+    heroTileset.whenReady(),
     worldArt.whenReady(),
     preloadOptionalImage('./assets/victory-conquered.png'),
   ]).then(() => {

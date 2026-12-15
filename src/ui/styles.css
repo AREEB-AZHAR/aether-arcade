@@ -834,6 +834,8 @@ html, body, #app {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
   pointer-events: auto;
   touch-action: none;
+  overflow: hidden;
+  transition: transform 0.08s ease, filter 0.08s ease, border-color 0.1s ease;
 }
 
 .touch-btn.round {
@@ -842,6 +844,33 @@ html, body, #app {
 
 .touch-btn.pressed {
   filter: brightness(1.25);
+  transform: translate(-50%, -50%) scale(calc(var(--touch-scale, 1) * 0.91)) !important;
+}
+
+.touch-btn.on-cooldown {
+  filter: saturate(0.55) brightness(0.76);
+  border-color: rgba(148, 163, 184, 0.44) !important;
+}
+
+.touch-btn.on-cooldown::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: conic-gradient(
+    rgba(56, 189, 248, 0.34) 0% var(--cd-pct, 0%),
+    rgba(5, 8, 18, 0.66) var(--cd-pct, 0%) 100%
+  );
+  pointer-events: none;
+}
+
+.touch-btn.on-cooldown::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: inherit;
+  border: 1.5px solid rgba(251, 191, 36, 0.32);
+  pointer-events: none;
 }
 
 /* Classic 8-Way Arcane-Clockwork D-Pad (reuses moveStick slot & Customize HUD editor) */

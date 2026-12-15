@@ -1,6 +1,14 @@
 import { drawArchipelagoBackdrop, type StarMote } from '../../engine/BackgroundRenderer';
 import { Camera } from '../../engine/Camera';
 import {
+  ComboTracker,
+  GhostTrail,
+  MagneticOrbPool,
+  ScreenPulse,
+  triggerHaptic,
+  type PickupKind,
+} from '../../engine/CombatJuice';
+import {
   drawTargetLockReticle,
   isEnemyEngageable,
   resolveAimAssist,
@@ -8,7 +16,12 @@ import {
   type VisibleBounds,
 } from '../../engine/CombatUtils';
 import { GameLoop } from '../../engine/GameLoop';
-import { createMoveControlMarkup, InputManager } from '../../engine/InputManager';
+import { HERO_FRAMES } from '../../engine/HeroTileset';
+import {
+  createMoveControlMarkup,
+  InputManager,
+  setButtonCooldownVisual,
+} from '../../engine/InputManager';
 import { ParticleSystem } from '../../engine/ParticleSystem';
 import { performanceProfile } from '../../engine/PerformanceProfile';
 import { clamp, distToSegment, resolveCircleObstacles } from '../../engine/Physics';
@@ -132,6 +145,8 @@ interface Enemy {
   islandId: number;
   x: number;
   y: number;
+  kbX: number;
+  kbY: number;
   radius: number;
   hp: number;
   maxHp: number;
@@ -144,6 +159,9 @@ interface Enemy {
   patternStep: number;
   phaseTimer: number;
   chillTimer: number;
+  burnTimer: number;
+  burnSparkCd: number;
+  shieldBrokenTimer: number;
   hitFlash: number;
   detectRange: number;
   alerted: boolean;
@@ -153,6 +171,8 @@ interface Projectile {
   fromPlayer: boolean;
   startX: number;
   startY: number;
+  prevX: number;
+  prevY: number;
   x: number;
   y: number;
   vx: number;
@@ -165,6 +185,16 @@ interface Projectile {
   bounces: number;
   life: number;
   isChild?: boolean;
+}
+
+interface ChainArc {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  life: number;
+  maxLife: number;
+  seed: number;
 }
 
 interface PooledAimCandidate extends AimCandidate {
@@ -200,6 +230,11 @@ export class RuneslingerGame implements IGameInstance {
   private camera = new Camera(740);
   private input: InputManager;
   private fx = new ParticleSystem();
+  private ghostTrail = new GhostTrail();
+  private orbPool = new MagneticOrbPool();
+  private combo = new ComboTracker();
+  private screenPulse = new ScreenPulse();
+  private activeArcs: ChainArc[] = [];
   private viewW = window.innerWidth;
   private viewH = window.innerHeight;
 
@@ -219,8 +254,10 @@ export class RuneslingerGame implements IGameInstance {
   private touchMounted = false;
   private mountedMoveStyle: MobileControlStyle | null = null;
   private touchCleanups: Array<() => void> = [];
+  private touchDashBtn: HTMLElement | null = null;
   private touchAimStickHeld = false;
   private touchTapCastTimer = 0;
+  private dashGhostTimer = 0;
   private outOfRangeTextCd = 0;
   private bossBridgeUnlockFlash = 0;
   private lockedEnemy: Enemy | null = null;
@@ -232,7 +269,13 @@ export class RuneslingerGame implements IGameInstance {
   private engageBounds: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   private renderBounds: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   private scratchCircle: Circle = { x: 0, y: 0, r: 0 };
-  private vaelenDrawOpts = { invuln: 0, dashing: false, moveSpeed: 0 };
+  private vaelenDrawOpts = {
+    invuln: 0,
+    dashing: false,
+    moveSpeed: 0,
+    attacking: false,
+    hitFlash: false,
+  };
   private aimCandidatePool: PooledAimCandidate[] = Array.from({ length: 48 }, () => ({
     x: 0,
     y: 0,
@@ -270,6 +313,8 @@ export class RuneslingerGame implements IGameInstance {
   private player = {
     x: 0,
     y: 0,
+    prevX: 0,
+    prevY: 0,
     vx: 0,
     vy: 0,
     r: 16,
@@ -283,6 +328,12 @@ export class RuneslingerGame implements IGameInstance {
     dashCd: 0,
     dashTime: 0,
     invuln: 0,
+    attackAnimTimer: 0,
+    hitFlashTimer: 0,
+  };
+
+  private readonly onOrbCollectedBound = (kind: PickupKind, value: number): void => {
+    this.handleOrbCollect(kind, value);
   };
 
   constructor(context: GameContext) {
@@ -290,7 +341,7 @@ export class RuneslingerGame implements IGameInstance {
     this.input = new InputManager(context.canvas);
     this.loop = new GameLoop(
       (dt, rawDt) => this.step(dt, rawDt),
-      (nowSec) => this.render(nowSec)
+      (nowSec, renderAlpha) => this.render(nowSec, renderAlpha)
     );
     this.mountHud();
     this.setupInputs();
@@ -387,6 +438,7 @@ export class RuneslingerGame implements IGameInstance {
     }
     this.touchCleanups.length = 0;
     this.touchAimStickHeld = false;
+    this.touchDashBtn = null;
   }
 
   public ensureTouchControlsMounted(): void {
@@ -449,8 +501,10 @@ export class RuneslingerGame implements IGameInstance {
       });
     }
 
+    this.touchDashBtn = dashBtn;
     if (dashBtn) {
       this.touchCleanups.push(this.input.bindTapButton(dashBtn, () => this.triggerDash()));
+      setButtonCooldownVisual(dashBtn, 1 - this.player.dashCd / 1.12);
     }
     applyTouchLayoutToRoot(this.gctx.touchRoot, 'runeslinger', this.gctx.hudRoot);
   }
@@ -767,6 +821,8 @@ export class RuneslingerGame implements IGameInstance {
           islandId: isl.id,
           x: isl.x,
           y: isl.y,
+          kbX: 0,
+          kbY: 0,
           radius: 26,
           hp: 260,
           maxHp: 260,
@@ -779,6 +835,9 @@ export class RuneslingerGame implements IGameInstance {
           patternStep: 0,
           phaseTimer: 0,
           chillTimer: 0,
+          burnTimer: 0,
+          burnSparkCd: 0,
+          shieldBrokenTimer: 0,
           hitFlash: 0,
           detectRange: 340,
           alerted: false,
@@ -791,6 +850,8 @@ export class RuneslingerGame implements IGameInstance {
             islandId: isl.id,
             x: isl.x + Math.cos(a) * 95,
             y: isl.y + Math.sin(a) * 95,
+            kbX: 0,
+            kbY: 0,
             radius: 16,
             hp: 85,
             maxHp: 85,
@@ -803,6 +864,9 @@ export class RuneslingerGame implements IGameInstance {
             patternStep: 0,
             phaseTimer: 0,
             chillTimer: 0,
+            burnTimer: 0,
+            burnSparkCd: 0,
+            shieldBrokenTimer: 0,
             hitFlash: 0,
             detectRange: 270,
             alerted: false,
@@ -817,6 +881,8 @@ export class RuneslingerGame implements IGameInstance {
             islandId: isl.id,
             x: isl.x + Math.cos(a) * 85,
             y: isl.y + Math.sin(a) * 85,
+            kbX: 0,
+            kbY: 0,
             radius: k === 0 ? 18 : 13,
             hp: k === 0 ? 105 : 55,
             maxHp: k === 0 ? 105 : 55,
@@ -829,6 +895,9 @@ export class RuneslingerGame implements IGameInstance {
             patternStep: 0,
             phaseTimer: 0,
             chillTimer: 0,
+            burnTimer: 0,
+            burnSparkCd: 0,
+            shieldBrokenTimer: 0,
             hitFlash: 0,
             detectRange: k === 0 ? 280 : 250,
             alerted: false,
@@ -841,6 +910,8 @@ export class RuneslingerGame implements IGameInstance {
           islandId: isl.id,
           x: isl.x,
           y: isl.y,
+          kbX: 0,
+          kbY: 0,
           radius: 36,
           hp: 650,
           maxHp: 650,
@@ -853,6 +924,9 @@ export class RuneslingerGame implements IGameInstance {
           patternStep: 0,
           phaseTimer: 6.5,
           chillTimer: 0,
+          burnTimer: 0,
+          burnSparkCd: 0,
+          shieldBrokenTimer: 0,
           hitFlash: 0,
           detectRange: 420,
           alerted: false,
@@ -863,6 +937,8 @@ export class RuneslingerGame implements IGameInstance {
     this.player = {
       x: 0,
       y: 0,
+      prevX: 0,
+      prevY: 0,
       vx: 0,
       vy: 0,
       r: 16,
@@ -876,13 +952,21 @@ export class RuneslingerGame implements IGameInstance {
       dashCd: 0,
       dashTime: 0,
       invuln: 0,
+      attackAnimTimer: 0,
+      hitFlashTimer: 0,
     };
     this.projectiles = [];
+    this.activeArcs.length = 0;
     this.fx.clear();
+    this.ghostTrail.clear();
+    this.orbPool.clear();
+    this.combo.reset();
+    this.screenPulse.clear();
     this.shrinesDestroyed = 0;
     this.over = false;
     this.victorySlowMo = false;
     this.runElapsed = 0;
+    this.dashGhostTimer = 0;
     this.outOfRangeTextCd = 0;
     this.bossBridgeUnlockFlash = 0;
     this.touchTapCastTimer = 0;
@@ -978,7 +1062,36 @@ export class RuneslingerGame implements IGameInstance {
     this.player.dashTime = 0.16;
     this.player.invuln = Math.max(this.player.invuln, 0.28);
     this.player.dashCd = 1.12;
+    this.dashGhostTimer = 0;
+    const ghostVariant = this.combo.count >= 4 ? 'ghost_gold' : 'ghost_cyan';
+    this.ghostTrail.spawn(
+      'vaelen',
+      this.player.x,
+      this.player.y - 3,
+      48,
+      HERO_FRAMES.DASH,
+      this.player.aimX < -0.02,
+      ghostVariant,
+      0.22
+    );
+    triggerHaptic('dash');
     this.fx.spawnBurst(this.player.x, this.player.y, '#34d399', 14, 180);
+  }
+
+  private handleOrbCollect(kind: PickupKind, value: number): void {
+    if (kind === 'hp') {
+      const before = this.player.hp;
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + value);
+      const gained = Math.round(this.player.hp - before);
+      if (gained > 0) {
+        this.fx.spawnText(this.player.x, this.player.y - 30, `+${gained} HP`, '#fb7185', 0.92);
+      }
+      this.fx.spawnBurst(this.player.x, this.player.y, '#fb7185', 5, 95);
+    } else if (kind === 'mana') {
+      this.player.mana = Math.min(this.player.maxMana, this.player.mana + value);
+      this.fx.spawnBurst(this.player.x, this.player.y, '#38bdf8', 5, 95);
+    }
+    triggerHaptic('light');
   }
 
   private castPlayerSpell(): void {
@@ -991,6 +1104,7 @@ export class RuneslingerGame implements IGameInstance {
 
     p.mana -= manaCost;
     p.fireCd = form.cooldown;
+    p.attackAnimTimer = 0.18;
 
     const baseA = Math.atan2(p.aimY, p.aimX);
     for (let i = 0; i < form.count; i++) {
@@ -1006,6 +1120,8 @@ export class RuneslingerGame implements IGameInstance {
         fromPlayer: true,
         startX: sx,
         startY: sy,
+        prevX: sx,
+        prevY: sy,
         x: sx,
         y: sy,
         vx: Math.cos(angle) * core.speed,
@@ -1096,9 +1212,20 @@ export class RuneslingerGame implements IGameInstance {
   }
 
   private step(dt: number, rawDt: number): void {
+    const p = this.player;
+    p.prevX = p.x;
+    p.prevY = p.y;
+
     if (this.victorySlowMo) {
       this.fx.update(dt);
-      this.camera.follow(this.player.x, this.player.y, 0, 0, 0, dt, 5.0);
+      this.ghostTrail.update(dt);
+      this.screenPulse.update(dt);
+      this.orbPool.update(dt, p.x, p.y, 160, p.r + 16, this.onOrbCollectedBound);
+      for (let i = this.activeArcs.length - 1; i >= 0; i--) {
+        this.activeArcs[i].life -= dt;
+        if (this.activeArcs[i].life <= 0) this.activeArcs.splice(i, 1);
+      }
+      this.camera.follow(p.x, p.y, 0, 0, 0, dt, 5.0);
       this.camera.x = clamp(this.camera.x, this.worldBounds.minX, this.worldBounds.maxX);
       this.camera.y = clamp(this.camera.y, this.worldBounds.minY, this.worldBounds.maxY);
       return;
@@ -1109,24 +1236,52 @@ export class RuneslingerGame implements IGameInstance {
     this.bossBridgeUnlockFlash = Math.max(0, this.bossBridgeUnlockFlash - rawDt);
     this.touchTapCastTimer = Math.max(0, this.touchTapCastTimer - rawDt);
 
+    this.combo.update(rawDt);
+    this.ghostTrail.update(rawDt);
+    this.screenPulse.update(rawDt);
+
+    for (let i = this.activeArcs.length - 1; i >= 0; i--) {
+      this.activeArcs[i].life -= rawDt;
+      if (this.activeArcs[i].life <= 0) {
+        this.activeArcs.splice(i, 1);
+      }
+    }
+
     const slowActive = this.loop.isSlowMoActive();
     if (slowActive !== this.lastSlowMoVisible) {
       this.lastSlowMoVisible = slowActive;
       if (this.hudEls.slowmo) this.hudEls.slowmo.style.opacity = slowActive ? '1' : '0';
     }
 
-    const p = this.player;
     p.fireCd = Math.max(0, p.fireCd - dt);
     p.dashCd = Math.max(0, p.dashCd - rawDt);
     p.dashTime = Math.max(0, p.dashTime - rawDt);
     p.invuln = Math.max(0, p.invuln - rawDt);
+    p.attackAnimTimer = Math.max(0, p.attackAnimTimer - rawDt);
+    p.hitFlashTimer = Math.max(0, p.hitFlashTimer - rawDt);
     p.mana = Math.min(p.maxMana, p.mana + 26 * rawDt);
 
     const mv = this.input.getMoveVector(this.binds.moveUp, this.binds.moveDown, this.binds.moveLeft, this.binds.moveRight);
+    const moveSpeed = 280 * this.combo.getSpeedMult();
     if (p.dashTime <= 0) {
-      p.vx += (mv.x * 280 - p.vx) * Math.min(1, rawDt * 14);
-      p.vy += (mv.y * 280 - p.vy) * Math.min(1, rawDt * 14);
+      p.vx += (mv.x * moveSpeed - p.vx) * Math.min(1, rawDt * 14);
+      p.vy += (mv.y * moveSpeed - p.vy) * Math.min(1, rawDt * 14);
     } else {
+      this.dashGhostTimer -= rawDt;
+      if (this.dashGhostTimer <= 0) {
+        this.dashGhostTimer = 0.038;
+        const ghostVariant = this.combo.count >= 4 ? 'ghost_gold' : 'ghost_cyan';
+        this.ghostTrail.spawn(
+          'vaelen',
+          p.x,
+          p.y - 3,
+          48,
+          HERO_FRAMES.DASH,
+          p.aimX < -0.02,
+          ghostVariant,
+          0.22
+        );
+      }
       this.fx.spawnBurst(p.x, p.y, '#34d399', 1, 45);
     }
 
@@ -1224,6 +1379,7 @@ export class RuneslingerGame implements IGameInstance {
     }
 
     // Enemies (Squared-distance sleep culling so far-off islands run 0 AI/physics!)
+    const kbDamp = Math.exp(-12 * dt);
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       const dx = p.x - e.x;
@@ -1236,7 +1392,40 @@ export class RuneslingerGame implements IGameInstance {
 
       e.hitFlash = Math.max(0, e.hitFlash - rawDt);
       e.chillTimer = Math.max(0, e.chillTimer - dt);
+      e.burnTimer = Math.max(0, e.burnTimer - dt);
+      e.shieldBrokenTimer = Math.max(0, e.shieldBrokenTimer - dt);
+      if (e.burnTimer > 0) {
+        e.burnSparkCd -= dt;
+        if (e.burnSparkCd <= 0) {
+          e.burnSparkCd = 0.22;
+          this.fx.spawnBurst(e.x, e.y - e.radius * 0.35, '#fb923c', 2, 55);
+        }
+      }
       const speedMult = e.chillTimer > 0 ? 0.55 : 1;
+
+      // Smoothly apply & damp spell knockback impulse
+      if (e.kbX * e.kbX + e.kbY * e.kbY > 9) {
+        const preKbX = e.x;
+        const preKbY = e.y;
+        this.moveWalkable(e, e.kbX * dt, e.kbY * dt);
+        this.scratchCircle.x = e.x;
+        this.scratchCircle.y = e.y;
+        this.scratchCircle.r = e.radius;
+        if (resolveCircleObstacles(this.scratchCircle, obelisks)) {
+          if (this.isWalkable(this.scratchCircle.x, this.scratchCircle.y)) {
+            e.x = this.scratchCircle.x;
+            e.y = this.scratchCircle.y;
+          } else {
+            e.x = preKbX;
+            e.y = preKbY;
+          }
+        }
+        e.kbX *= kbDamp;
+        e.kbY *= kbDamp;
+      } else {
+        e.kbX = 0;
+        e.kbY = 0;
+      }
 
       const dist = Math.sqrt(distSq);
       const inRange = dist <= e.detectRange;
@@ -1359,6 +1548,8 @@ export class RuneslingerGame implements IGameInstance {
         }
       }
 
+      pr.prevX = pr.x;
+      pr.prevY = pr.y;
       pr.x += pr.vx * dt;
       pr.y += pr.vy * dt;
 
@@ -1378,6 +1569,8 @@ export class RuneslingerGame implements IGameInstance {
             pr.vy -= 2 * dot * ny;
             pr.x = ob.x + nx * (ob.r + pr.radius + 2);
             pr.y = ob.y + ny * (ob.r + pr.radius + 2);
+            pr.prevX = pr.x;
+            pr.prevY = pr.y;
             this.fx.spawnBurst(pr.x, pr.y, '#e2e8f0', 6, 100);
           } else {
             hitWall = true;
@@ -1410,7 +1603,7 @@ export class RuneslingerGame implements IGameInstance {
             }
 
             this.applyHitToEnemy(e, j, pr);
-            if (pr.catalyst === 'shatter' && !pr.isChild) {
+            if (!this.over && pr.catalyst === 'shatter' && !pr.isChild) {
               for (let s = 0; s < 3; s++) {
                 const sa = Math.random() * Math.PI * 2;
                 const cx = pr.x + Math.cos(sa) * 16;
@@ -1419,6 +1612,8 @@ export class RuneslingerGame implements IGameInstance {
                   fromPlayer: true,
                   startX: cx,
                   startY: cy,
+                  prevX: cx,
+                  prevY: cy,
                   x: cx,
                   y: cy,
                   vx: Math.cos(sa) * pr.speed * 0.85,
@@ -1433,11 +1628,14 @@ export class RuneslingerGame implements IGameInstance {
                 });
               }
             }
-            this.projectiles.splice(i, 1);
+            if (!this.over) {
+              this.projectiles.splice(i, 1);
+            }
             consumed = true;
             break;
           }
         }
+        if (this.over) break;
         if (consumed) continue;
 
         // Clamp player projectile max travel distance (460px) or off-screen boundary
@@ -1459,6 +1657,7 @@ export class RuneslingerGame implements IGameInstance {
       }
     }
 
+    this.orbPool.update(rawDt, p.x, p.y, 145, p.r + 14, this.onOrbCollectedBound);
     this.fx.update(rawDt);
     this.syncBars();
   }
@@ -1478,6 +1677,8 @@ export class RuneslingerGame implements IGameInstance {
             fromPlayer: false,
             startX: e.x,
             startY: e.y,
+            prevX: e.x,
+            prevY: e.y,
             x: e.x,
             y: e.y,
             vx: Math.cos(a) * speed,
@@ -1501,6 +1702,8 @@ export class RuneslingerGame implements IGameInstance {
             fromPlayer: false,
             startX: e.x,
             startY: e.y,
+            prevX: e.x,
+            prevY: e.y,
             x: e.x,
             y: e.y,
             vx: Math.cos(a) * speed,
@@ -1522,6 +1725,8 @@ export class RuneslingerGame implements IGameInstance {
         fromPlayer: false,
         startX: e.x,
         startY: e.y,
+        prevX: e.x,
+        prevY: e.y,
         x: e.x,
         y: e.y,
         vx: Math.cos(baseA) * speed,
@@ -1536,9 +1741,65 @@ export class RuneslingerGame implements IGameInstance {
     }
   }
 
+  private handleEnemyDeath(e: Enemy, index: number): void {
+    if (this.lockedEnemy === e) this.lockedEnemy = null;
+    this.enemies.splice(index, 1);
+
+    const isMajor = e.type === 'WARDEN' || e.type === 'BOSS';
+    this.combo.registerKill();
+    this.camera.addShake(isMajor ? 15 : 5);
+    if (isMajor) {
+      this.loop.triggerHitstop(0.034);
+      triggerHaptic('crit');
+      this.screenPulse.trigger('#fbbf24', 0.26, 0.24);
+      this.fx.spawnRing(e.x, e.y, 130, ELEMENTS[e.element].color, 0.45, 5);
+    } else {
+      triggerHaptic('hit');
+    }
+    this.fx.spawnBurst(e.x, e.y, ELEMENTS[e.element].color, 26, 260);
+
+    // Subtle instant sustain + magnetic HP & Mana orbs that zip into Vaelen
+    if (e.type !== 'BOSS') {
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + (isMajor ? 4 : 2));
+      if (isMajor) {
+        this.orbPool.spawn(e.x - 10, e.y, 'hp', 6);
+        this.orbPool.spawn(e.x + 10, e.y, 'hp', 6);
+        this.orbPool.spawn(e.x, e.y - 10, 'mana', 24);
+        this.orbPool.spawn(e.x, e.y + 10, 'mana', 24);
+      } else {
+        this.orbPool.spawn(e.x - 6, e.y, 'hp', 4);
+        this.orbPool.spawn(e.x + 6, e.y, 'mana', 18);
+      }
+    }
+
+    if (e.type === 'WARDEN') {
+      this.shrinesDestroyed++;
+      this.world.islands[e.islandId].cleared = true;
+      this.fx.spawnText(e.x, e.y - 38, 'SHRINE SHATTERED!', '#fbbf24', 1.2);
+      if (this.shrinesDestroyed >= 3) {
+        const bossBridge = this.world.bridges.find((b) => b.isBossBridge);
+        if (bossBridge && !bossBridge.active) {
+          bossBridge.active = true;
+          this.bossBridgeUnlockFlash = 2.8;
+          this.camera.addShake(16);
+          const mx = (bossBridge.x1 + bossBridge.x2) * 0.5;
+          const my = (bossBridge.y1 + bossBridge.y2) * 0.5;
+          this.fx.spawnRing(this.player.x, this.player.y, 150, '#fb7185', 0.65, 5);
+          this.fx.spawnRing(mx, my, 180, '#fbbf24', 0.75, 5);
+          this.fx.spawnBurst(mx, my, '#fb7185', 24, 220);
+          this.fx.spawnText(this.player.x, this.player.y - 54, 'NE BOSS BRIDGE UNLOCKED!', '#fb7185', 1.3);
+        }
+      }
+      this.updateObjectiveHud();
+    } else if (e.type === 'BOSS') {
+      this.world.islands[e.islandId].cleared = true;
+      this.endRun(true, e.x, e.y);
+    }
+  }
+
   private applyHitToEnemy(e: Enemy, index: number, pr: Projectile): void {
     let shieldMult = 1;
-    if (e.type === 'AEGIS') {
+    if (e.type === 'AEGIS' && e.shieldBrokenTimer <= 0) {
       const hitA = Math.atan2(pr.y - e.y, pr.x - e.x);
       let diff = hitA - e.facing;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1553,54 +1814,204 @@ export class RuneslingerGame implements IGameInstance {
     if (ELEMENTS[pr.element].strongVs === e.element) elMult = 2.0;
     else if (pr.element === e.element && pr.element !== 'ARC') elMult = 0.45;
 
-    const finalDmg = Math.round(pr.dmg * elMult * shieldMult);
+    const comboMult = this.combo.getDamageMult();
+    let finalDmg = Math.round(pr.dmg * elMult * shieldMult * comboMult);
+
+    // Check Elemental Combo Reactions before applying new primer timers
+    const ex = e.x;
+    const ey = e.y;
+    let triggerThermalShatter = false;
+    let triggerOverload = false;
+    let triggerSuperconduct = false;
+
+    if (e.chillTimer > 0 && pr.element === 'FIRE') {
+      triggerThermalShatter = true;
+      e.chillTimer = 0;
+      finalDmg += Math.round(65 * comboMult);
+    } else if (e.burnTimer > 0 && pr.element === 'ARC') {
+      triggerOverload = true;
+      e.burnTimer = 0;
+    } else if (e.chillTimer > 0 && pr.element === 'ARC') {
+      triggerSuperconduct = true;
+      e.chillTimer = 0;
+      e.shieldBrokenTimer = 4.0;
+      finalDmg += Math.round(45 * comboMult);
+    }
+
     e.hp -= finalDmg;
     e.hitFlash = 0.12;
     if (!e.alerted) {
       e.alerted = true;
       e.attackCd = Math.max(e.attackCd, 0.48);
       e.windupActive = false;
-      this.fx.spawnText(e.x, e.y - e.radius - 26, '!', '#fde047', 1.15);
+      this.fx.spawnText(ex, ey - e.radius - 26, '!', '#fde047', 1.15);
     }
-    if (pr.element === 'FROST') e.chillTimer = 2.5;
 
-    const color = elMult > 1 ? '#fbbf24' : elMult < 1 ? '#94a3b8' : '#ffffff';
-    this.fx.spawnText(e.x + (Math.random() * 14 - 7), e.y - 22, elMult > 1 ? `${finalDmg}!` : `${finalDmg}`, color, elMult > 1 ? 1.15 : 1);
+    // Apply primer states (when not consumed by a reaction)
+    if (pr.element === 'FROST') {
+      e.chillTimer = 3.0;
+    } else if (pr.element === 'FIRE' && !triggerThermalShatter) {
+      e.burnTimer = 3.5;
+      e.burnSparkCd = 0.12;
+    }
+
+    // Apply directional knockback along projectile vector
+    const pSpd = Math.hypot(pr.vx, pr.vy) || 1;
+    const kbBase = pr.element === 'STONE' ? 275 : 175;
+    const kbWeight = e.type === 'BOSS' ? 0.42 : e.type === 'WARDEN' ? 0.65 : 1.0;
+    const kbBoost = triggerThermalShatter ? 2.1 : 1.0;
+    const kbForce = kbBase * kbWeight * shieldMult * kbBoost;
+    e.kbX += (pr.vx / pSpd) * kbForce;
+    e.kbY += (pr.vy / pSpd) * kbForce;
+
+    const color =
+      triggerThermalShatter
+        ? '#fb923c'
+        : triggerSuperconduct
+        ? '#7dd3fc'
+        : elMult > 1
+        ? '#fbbf24'
+        : elMult < 1
+        ? '#94a3b8'
+        : '#ffffff';
+    this.fx.spawnText(
+      ex + (Math.random() * 14 - 7),
+      ey - 22,
+      elMult > 1 || triggerThermalShatter || triggerSuperconduct ? `${finalDmg}!` : `${finalDmg}`,
+      color,
+      triggerThermalShatter || triggerSuperconduct ? 1.25 : elMult > 1 ? 1.15 : 1
+    );
     this.fx.spawnBurst(pr.x, pr.y, ELEMENTS[pr.element].color, 8, 140);
 
-    if (e.hp <= 0) {
-      if (this.lockedEnemy === e) this.lockedEnemy = null;
-      this.enemies.splice(index, 1);
-      const isMajor = e.type === 'WARDEN' || e.type === 'BOSS';
-      this.camera.addShake(isMajor ? 15 : 5);
-      if (isMajor) {
-        this.fx.spawnRing(e.x, e.y, 130, ELEMENTS[e.element].color, 0.45, 5);
-      }
-      this.fx.spawnBurst(e.x, e.y, ELEMENTS[e.element].color, 26, 260);
-      this.player.hp = Math.min(this.player.maxHp, this.player.hp + 5);
+    if (triggerThermalShatter) {
+      this.fx.spawnRing(ex, ey, 115, '#38bdf8', 0.34, 4);
+      this.fx.spawnRing(ex, ey, 100, '#f97316', 0.28, 3);
+      this.fx.spawnBurst(ex, ey, '#38bdf8', 14, 240);
+      this.fx.spawnBurst(ex, ey, '#f97316', 16, 260);
+      this.fx.spawnText(ex, ey - e.radius - 34, 'THERMAL SHATTER!', '#fb923c', 1.28);
+      this.camera.addShake(11);
+      this.loop.triggerHitstop(0.038);
+      triggerHaptic('crit');
+      this.screenPulse.trigger('#fbbf24', 0.26, 0.22);
+    } else if (triggerOverload) {
+      this.fx.spawnRing(ex, ey, 84, '#d946ef', 0.28, 4);
+      this.fx.spawnBurst(ex, ey, '#e879f9', 14, 220);
+      this.fx.spawnText(ex, ey - e.radius - 34, 'OVERLOAD!', '#e879f9', 1.24);
+      this.camera.addShake(9);
+      this.loop.triggerHitstop(0.034);
+      triggerHaptic('crit');
+      this.screenPulse.trigger('#d946ef', 0.24, 0.2);
+    } else if (triggerSuperconduct) {
+      this.fx.spawnRing(ex, ey, 94, '#7dd3fc', 0.32, 4);
+      this.fx.spawnBurst(ex, ey, '#7dd3fc', 14, 220);
+      this.fx.spawnBurst(ex, ey, '#d946ef', 10, 190);
+      this.fx.spawnText(ex, ey - e.radius - 34, 'SUPERCONDUCT!', '#7dd3fc', 1.24);
+      this.camera.addShake(8);
+      this.loop.triggerHitstop(0.032);
+      triggerHaptic('crit');
+      this.screenPulse.trigger('#38bdf8', 0.22, 0.2);
+    } else {
+      triggerHaptic('light');
+    }
 
-      if (e.type === 'WARDEN') {
-        this.shrinesDestroyed++;
-        this.world.islands[e.islandId].cleared = true;
-        this.fx.spawnText(e.x, e.y - 38, 'SHRINE SHATTERED!', '#fbbf24', 1.2);
-        if (this.shrinesDestroyed >= 3) {
-          const bossBridge = this.world.bridges.find((b) => b.isBossBridge);
-          if (bossBridge && !bossBridge.active) {
-            bossBridge.active = true;
-            this.bossBridgeUnlockFlash = 2.8;
-            this.camera.addShake(16);
-            const mx = (bossBridge.x1 + bossBridge.x2) * 0.5;
-            const my = (bossBridge.y1 + bossBridge.y2) * 0.5;
-            this.fx.spawnRing(this.player.x, this.player.y, 150, '#fb7185', 0.65, 5);
-            this.fx.spawnRing(mx, my, 180, '#fbbf24', 0.75, 5);
-            this.fx.spawnBurst(mx, my, '#fb7185', 24, 220);
-            this.fx.spawnText(this.player.x, this.player.y - 54, 'NE BOSS BRIDGE UNLOCKED!', '#fb7185', 1.3);
+    const primaryRef = e;
+    if (e.hp <= 0) {
+      this.handleEnemyDeath(e, index);
+    }
+    if (this.over) return;
+
+    // Secondary Reaction AoE & Chain Lightning (executed safely after primary death splice)
+    if (triggerThermalShatter) {
+      const aoeDmg = Math.round(65 * comboMult);
+      const aoeRadiusSq = 115 * 115;
+      for (let k = this.enemies.length - 1; k >= 0; k--) {
+        const other = this.enemies[k];
+        if (other === primaryRef) continue;
+        if (!isEnemyEngageable(this.player.x, this.player.y, other.x, other.y, other.detectRange, other.alerted, this.engageBounds)) {
+          continue;
+        }
+        const odx = other.x - ex;
+        const ody = other.y - ey;
+        const dSq = odx * odx + ody * ody;
+        if (dSq <= aoeRadiusSq) {
+          const d = Math.sqrt(dSq) || 1;
+          const oWeight = other.type === 'BOSS' ? 0.45 : other.type === 'WARDEN' ? 0.65 : 1.0;
+          other.kbX += (odx / d) * 340 * oWeight;
+          other.kbY += (ody / d) * 340 * oWeight;
+          other.hp -= aoeDmg;
+          other.hitFlash = 0.14;
+          other.alerted = true;
+          this.fx.spawnText(other.x, other.y - 20, `${aoeDmg}!`, '#fb923c', 1.15);
+          this.fx.spawnBurst(other.x, other.y, '#f97316', 8, 160);
+          if (other.hp <= 0) {
+            this.handleEnemyDeath(other, k);
+            if (this.over) return;
           }
         }
-        this.updateObjectiveHud();
-      } else if (e.type === 'BOSS') {
-        this.world.islands[e.islandId].cleared = true;
-        this.endRun(true, e.x, e.y);
+      }
+    } else if (triggerOverload) {
+      const chainDmg = Math.round(42 * comboMult);
+      const maxRangeSq = 220 * 220;
+      let firstTarget: Enemy | null = null;
+      let firstDistSq = maxRangeSq;
+      let secondTarget: Enemy | null = null;
+      let secondDistSq = maxRangeSq;
+
+      for (let k = 0; k < this.enemies.length; k++) {
+        const other = this.enemies[k];
+        if (other === primaryRef) continue;
+        if (!isEnemyEngageable(this.player.x, this.player.y, other.x, other.y, other.detectRange, other.alerted, this.engageBounds)) {
+          continue;
+        }
+        const odx = other.x - ex;
+        const ody = other.y - ey;
+        const dSq = odx * odx + ody * ody;
+        if (dSq <= firstDistSq) {
+          secondTarget = firstTarget;
+          secondDistSq = firstDistSq;
+          firstTarget = other;
+          firstDistSq = dSq;
+        } else if (dSq <= secondDistSq) {
+          secondTarget = other;
+          secondDistSq = dSq;
+        }
+      }
+
+      let prevX = ex;
+      let prevY = ey;
+      for (let stepIdx = 0; stepIdx < 2; stepIdx++) {
+        const target = stepIdx === 0 ? firstTarget : secondTarget;
+        if (!target) continue;
+        const tIdx = this.enemies.indexOf(target);
+        if (tIdx === -1) continue;
+
+        this.activeArcs.push({
+          x1: prevX,
+          y1: prevY,
+          x2: target.x,
+          y2: target.y,
+          life: 0.18,
+          maxLife: 0.18,
+          seed: Math.random() * 100,
+        });
+        prevX = target.x;
+        prevY = target.y;
+
+        const cdx = target.x - ex;
+        const cdy = target.y - ey;
+        const cd = Math.hypot(cdx, cdy) || 1;
+        const tWeight = target.type === 'BOSS' ? 0.45 : target.type === 'WARDEN' ? 0.65 : 1.0;
+        target.kbX += (cdx / cd) * 210 * tWeight;
+        target.kbY += (cdy / cd) * 210 * tWeight;
+        target.hp -= chainDmg;
+        target.hitFlash = 0.14;
+        target.alerted = true;
+        this.fx.spawnText(target.x, target.y - 22, `${chainDmg}!`, '#e879f9', 1.15);
+        this.fx.spawnBurst(target.x, target.y, '#d946ef', 8, 160);
+        if (target.hp <= 0) {
+          this.handleEnemyDeath(target, tIdx);
+          if (this.over) return;
+        }
       }
     }
   }
@@ -1608,7 +2019,10 @@ export class RuneslingerGame implements IGameInstance {
   private damagePlayer(dmg: number): void {
     this.player.hp = Math.max(0, this.player.hp - dmg);
     this.player.invuln = 0.58;
+    this.player.hitFlashTimer = 0.14;
     this.camera.addShake(11);
+    triggerHaptic('damage');
+    this.screenPulse.trigger('#ef4444', 0.34, 0.24);
     this.fx.spawnBurst(this.player.x, this.player.y, '#ef4444', 14, 180);
     if (this.player.hp <= 0) this.endRun(false);
   }
@@ -1672,11 +2086,13 @@ export class RuneslingerGame implements IGameInstance {
       if (this.hudEls.mana) this.hudEls.mana.style.width = `${manaPct}%`;
     }
 
-    const dashPct = Math.round(clamp((1 - this.player.dashCd / 1.12) * 100, 0, 100) / step) * step;
+    const dashReady = clamp(1 - this.player.dashCd / 1.12, 0, 1);
+    const dashPct = Math.round((dashReady * 100) / step) * step;
     if (dashPct !== this.lastDashPct) {
       this.lastDashPct = dashPct;
       if (this.hudEls.dash) this.hudEls.dash.style.width = `${dashPct}%`;
     }
+    setButtonCooldownVisual(this.touchDashBtn, dashReady);
   }
 
   private tracePoly(ctx: CanvasRenderingContext2D, poly: Array<{ x: number; y: number }>, offsetY = 0): void {
@@ -1806,15 +2222,18 @@ export class RuneslingerGame implements IGameInstance {
     ctx.restore();
   }
 
-  private render(nowSec: number): void {
+  private render(nowSec: number, renderAlpha = 1): void {
     const ctx = this.gctx.ctx;
-    drawArchipelagoBackdrop(ctx, this.viewW, this.viewH, this.camera.x, this.camera.y, this.stars, nowSec);
+    const alpha = clamp(renderAlpha, 0, 1);
+    const camRx = this.camera.getRenderX(alpha);
+    const camRy = this.camera.getRenderY(alpha);
+    drawArchipelagoBackdrop(ctx, this.viewW, this.viewH, camRx, camRy, this.stars, nowSec);
 
     ctx.save();
-    this.camera.applyTransform(ctx, this.viewW, this.viewH);
+    this.camera.applyTransform(ctx, this.viewW, this.viewH, alpha);
     ctx.imageSmoothingEnabled = false;
 
-    const rawRenderBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 96);
+    const rawRenderBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 96, alpha);
     this.renderBounds.minX = rawRenderBounds.minX;
     this.renderBounds.maxX = rawRenderBounds.maxX;
     this.renderBounds.minY = rawRenderBounds.minY;
@@ -2112,9 +2531,36 @@ export class RuneslingerGame implements IGameInstance {
         this.drawEnemyWindupTelegraph(ctx, e);
       }
       drawRuneslingerEnemy(ctx, e, ELEMENTS[e.element].color, nowSec);
+
+      // Subtle elemental primer / shield-broken cues (zero shadowBlur)
+      if (e.burnTimer > 0) {
+        ctx.save();
+        ctx.strokeStyle = '#fb923c';
+        ctx.globalAlpha = 0.45 + Math.sin(nowSec * 14 + e.id) * 0.2;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.radius + 5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (e.shieldBrokenTimer > 0) {
+        ctx.save();
+        ctx.strokeStyle = '#7dd3fc';
+        ctx.globalAlpha = 0.72;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.radius + 9, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
     }
 
-    // 3b. Mobile Auto-Lock / Aim-Assist Target Reticle
+    // 3b. Magnetic HP / Mana Pickup Orbs (frustum culled)
+    this.orbPool.render(ctx, nowSec, bounds);
+
+    // 3c. Mobile Auto-Lock / Aim-Assist Target Reticle
     if (this.lockedEnemy) {
       drawTargetLockReticle(
         ctx,
@@ -2126,45 +2572,129 @@ export class RuneslingerGame implements IGameInstance {
       );
     }
 
-    // 4. Hero: Vaelen (reused options object, zero per-frame allocation)
+    // 4. Dash Afterimage Ghost Trail + Hero: Vaelen (interpolated for 60/90/120Hz smoothness!)
+    this.ghostTrail.render(ctx);
+    const pRx = this.player.prevX + (this.player.x - this.player.prevX) * alpha;
+    const pRy = this.player.prevY + (this.player.y - this.player.prevY) * alpha;
     const coreColor = ELEMENTS[RUNE_CATALOG.cores[this.equipped.core].element].color;
     this.vaelenDrawOpts.invuln = this.player.invuln;
     this.vaelenDrawOpts.dashing = this.player.dashTime > 0;
     this.vaelenDrawOpts.moveSpeed = Math.hypot(this.player.vx, this.player.vy);
-    drawVaelen(ctx, this.player.x, this.player.y, this.player.aimX, this.player.aimY, coreColor, nowSec, this.vaelenDrawOpts);
+    this.vaelenDrawOpts.attacking = this.player.attackAnimTimer > 0;
+    this.vaelenDrawOpts.hitFlash = this.player.hitFlashTimer > 0;
+    drawVaelen(ctx, pRx, pRy, this.player.aimX, this.player.aimY, coreColor, nowSec, this.vaelenDrawOpts);
 
-    // 5. Projectiles (zero-blur layered glow halos for smooth 60 FPS casting!)
+    // 5. Projectiles + Tapered Glowing Spell Comet Trails (zero shadowBlur!)
     for (let i = 0; i < this.projectiles.length; i++) {
       const pr = this.projectiles[i];
+      const rx = pr.prevX + (pr.x - pr.prevX) * alpha;
+      const ry = pr.prevY + (pr.y - pr.prevY) * alpha;
       if (
-        pr.x + 20 < bounds.minX ||
-        pr.x - 20 > bounds.maxX ||
-        pr.y + 20 < bounds.minY ||
-        pr.y - 20 > bounds.maxY
+        rx + 42 < bounds.minX ||
+        rx - 42 > bounds.maxX ||
+        ry + 42 < bounds.minY ||
+        ry - 42 > bounds.maxY
       ) {
         continue;
       }
       const el = ELEMENTS[pr.element];
+      if (pr.fromPlayer) {
+        const vx = pr.vx;
+        const vy = pr.vy;
+        const spd = pr.speed || Math.hypot(vx, vy) || 1;
+        const dirX = vx / spd;
+        const dirY = vy / spd;
+        const distFromStart = Math.hypot(rx - pr.startX, ry - pr.startY);
+        const tailLen = Math.min(distFromStart, clamp(spd * 0.045, 22, 38));
+        if (tailLen > 3) {
+          const tx = rx - dirX * tailLen;
+          const ty = ry - dirY * tailLen;
+          const perpX = -dirY * pr.radius * 0.85;
+          const perpY = dirX * pr.radius * 0.85;
+
+          // Tapered outer comet wake
+          ctx.fillStyle = el.color;
+          ctx.globalAlpha = 0.36;
+          ctx.beginPath();
+          ctx.moveTo(rx + perpX, ry + perpY);
+          ctx.lineTo(tx, ty);
+          ctx.lineTo(rx - perpX, ry - perpY);
+          ctx.closePath();
+          ctx.fill();
+
+          // Crisp inner core streak
+          ctx.strokeStyle = el.glow;
+          ctx.globalAlpha = 0.82;
+          ctx.lineWidth = Math.max(1.8, pr.radius * 0.48);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(rx, ry);
+          ctx.lineTo(rx - dirX * (tailLen * 0.68), ry - dirY * (tailLen * 0.68));
+          ctx.stroke();
+        }
+      }
+
       ctx.fillStyle = pr.fromPlayer ? el.color : '#f43f5e';
       ctx.globalAlpha = 0.28;
       ctx.beginPath();
-      ctx.arc(pr.x, pr.y, pr.radius * 1.9, 0, Math.PI * 2);
+      ctx.arc(rx, ry, pr.radius * 1.9, 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = 1;
       ctx.fillStyle = pr.fromPlayer ? el.glow : '#fb7185';
       ctx.beginPath();
-      ctx.arc(pr.x, pr.y, pr.radius, 0, Math.PI * 2);
+      ctx.arc(rx, ry, pr.radius, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // 5b. Overload Chain Lightning Arcs (jagged cyan-violet bolts, zero shadowBlur)
+    if (this.activeArcs.length > 0) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 0; i < this.activeArcs.length; i++) {
+        const arc = this.activeArcs[i];
+        const t = clamp(arc.life / arc.maxLife, 0, 1);
+        const adx = arc.x2 - arc.x1;
+        const ady = arc.y2 - arc.y1;
+        const alen = Math.hypot(adx, ady) || 1;
+        const nx = -ady / alen;
+        const ny = adx / alen;
+        const segs = 5;
+
+        ctx.beginPath();
+        ctx.moveTo(arc.x1, arc.y1);
+        for (let s = 1; s < segs; s++) {
+          const frac = s / segs;
+          const jitter = Math.sin(arc.seed + s * 4.7 + nowSec * 55) * 14 * (1 - Math.abs(frac - 0.5));
+          ctx.lineTo(arc.x1 + adx * frac + nx * jitter, arc.y1 + ady * frac + ny * jitter);
+        }
+        ctx.lineTo(arc.x2, arc.y2);
+
+        ctx.strokeStyle = '#d946ef';
+        ctx.globalAlpha = t * 0.55;
+        ctx.lineWidth = 6 * t + 1;
+        ctx.stroke();
+
+        ctx.strokeStyle = '#e0f2fe';
+        ctx.globalAlpha = t * 0.95;
+        ctx.lineWidth = 2.2 * t + 0.6;
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // 6. Pooled Particles, Shockwaves & Damage Numbers (frustum culled)
     this.fx.render(ctx, bounds);
     ctx.restore();
 
-    // 7. Boss Sanctum Off-Screen Edge Waypoint (once NE Boss Bridge unlocks)
+    // 7. Screen-Space Impact Pulse Vignette & Momentum Combo HUD Badge
+    this.screenPulse.render(ctx, this.viewW, this.viewH);
+    this.combo.renderHud(ctx, this.viewW, this.viewH, nowSec);
+
+    // 8. Boss Sanctum Off-Screen Edge Waypoint (once NE Boss Bridge unlocks)
     this.drawBossWaypoint(ctx, nowSec);
 
-    // 8. Draggable Island Mini-Radar (throttled per PerformanceProfile cadence, always paints frame 0)
+    // 9. Draggable Island Mini-Radar (throttled per PerformanceProfile cadence, always paints frame 0)
     const minimapInterval = performanceProfile.getMinimapInterval();
     if (this.minimapFrame % minimapInterval === 0) {
       this.drawMiniRadar(nowSec);

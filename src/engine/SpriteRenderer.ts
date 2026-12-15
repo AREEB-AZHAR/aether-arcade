@@ -1,10 +1,11 @@
 import { settingsStore } from '../storage/SettingsStore';
 import { enemyTileset, type EnemySpriteKey } from './EnemyTileset';
+import { HERO_FRAMES, heroTileset, type HeroSpriteVariant } from './HeroTileset';
 
 /**
- * Custom Procedural Character, Mob & Weapon Renderer.
- * Heroes use layered vector illustrations; all 10 enemy archetypes render
- * from the unified pixel-art EnemyTileset sprite sheet (public/assets/enemies-tileset.png).
+ * Unified Pixel-Art Character, Mob & Weapon Renderer (zero per-frame gradients, zero shadowBlur).
+ * Heroes animate from public/assets/heroes-tileset.png with crisp layered weapon/aim cues and
+ * flat vector fallbacks; all 10 enemy archetypes animate from public/assets/enemies-tileset.png.
  */
 
 export function drawDropShadow(
@@ -46,7 +47,7 @@ export function drawTelegraphRing(
 
 /**
  * Subtle diegetic detection/aggro range ring around an enemy.
- * Soft & translucent while idle; shifts to bright alert amber/crimson when engaged!
+ * Single solid circle + 4 crisp cardinal tick marks (zero dashed-arc overhead on Android Skia).
  */
 export function drawDetectionRange(
   ctx: CanvasRenderingContext2D,
@@ -61,12 +62,26 @@ export function drawDetectionRange(
   ctx.arc(x, y, range, 0, Math.PI * 2);
   ctx.fillStyle = alerted ? 'rgba(244, 63, 94, 0.045)' : 'rgba(148, 163, 184, 0.02)';
   ctx.fill();
-  ctx.strokeStyle = alerted ? 'rgba(251, 113, 133, 0.36)' : idleColor;
-  ctx.globalAlpha = alerted ? 0.72 : 0.16;
-  ctx.lineWidth = alerted ? 1.8 : 1.25;
-  ctx.setLineDash(alerted ? [10, 6] : [6, 10]);
+
+  ctx.strokeStyle = alerted ? 'rgba(251, 113, 133, 0.42)' : idleColor;
+  ctx.globalAlpha = alerted ? 0.68 : 0.22;
+  ctx.lineWidth = alerted ? 1.6 : 1.15;
   ctx.stroke();
-  ctx.setLineDash([]);
+
+  // 4 crisp cardinal tick marks (N, S, E, W)
+  const tickIn = Math.max(4, Math.min(8, range * 0.045));
+  const tickOut = 3;
+  ctx.globalAlpha = alerted ? 0.82 : 0.34;
+  ctx.beginPath();
+  ctx.moveTo(x, y - range - tickOut);
+  ctx.lineTo(x, y - range + tickIn);
+  ctx.moveTo(x, y + range - tickIn);
+  ctx.lineTo(x, y + range + tickOut);
+  ctx.moveTo(x - range - tickOut, y);
+  ctx.lineTo(x - range + tickIn, y);
+  ctx.moveTo(x + range - tickIn, y);
+  ctx.lineTo(x + range + tickOut, y);
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -81,110 +96,160 @@ export function drawVaelen(
   aimY: number,
   coreColor: string,
   nowSec: number,
-  opts: { invuln?: number; dashing?: boolean; moveSpeed?: number } = {}
+  opts: {
+    invuln?: number;
+    dashing?: boolean;
+    moveSpeed?: number;
+    attacking?: boolean;
+    hitFlash?: boolean;
+    scaleX?: number;
+    scaleY?: number;
+  } = {}
 ): void {
   const aimAngle = Math.atan2(aimY, aimX);
-  const bob = Math.sin(nowSec * 9) * (opts.moveSpeed && opts.moveSpeed > 25 ? 2.2 : 0.8);
+  const moving = (opts.moveSpeed ?? 0) > 25;
+  const bob = opts.dashing ? 0 : Math.sin(nowSec * 9) * (moving ? 1.8 : 0.7);
+  const flipX = aimX < -0.02;
 
-  drawDropShadow(ctx, x, y + 12, 16, 9);
+  drawDropShadow(ctx, x, y + 14, 16, 8);
 
   ctx.save();
   ctx.translate(x, y + bob);
+  const blinkFlash =
+    Boolean(opts.hitFlash) ||
+    Boolean(opts.invuln && opts.invuln > 0 && Math.floor(opts.invuln * 20) % 2 === 0);
   if (opts.invuln && opts.invuln > 0 && Math.floor(opts.invuln * 22) % 2 === 0) {
-    ctx.globalAlpha = 0.48;
+    ctx.globalAlpha = 0.62;
   }
 
-  // Diegetic Aim Sightline
+  // Diegetic Aim Sightline (crisp thin solid ray + tip pip, zero dashed-path cost)
   ctx.save();
-  ctx.strokeStyle = `${coreColor}50`;
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 6]);
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(aimX * 105, aimY * 105);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.restore();
-
-  // Flowing Cobalt & Gold Astral Cloak Trail
-  ctx.save();
-  ctx.rotate(aimAngle + Math.PI);
-  const flutter = Math.sin(nowSec * 12) * 3.5;
-  ctx.fillStyle = opts.dashing ? '#7dd3fc' : '#1d4ed8';
-  ctx.strokeStyle = '#fbbf24';
+  ctx.strokeStyle = coreColor;
+  ctx.globalAlpha = 0.28;
   ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.moveTo(-4, -12);
-  ctx.quadraticCurveTo(14, -15 + flutter, 22, -7 + flutter);
-  ctx.lineTo(18, 0);
-  ctx.lineTo(22, 7 - flutter);
-  ctx.quadraticCurveTo(14, 15 - flutter, -4, 12);
-  ctx.closePath();
-  ctx.fill();
+  ctx.moveTo(aimX * 16, aimY * 16);
+  ctx.lineTo(aimX * 102, aimY * 102);
   ctx.stroke();
+  ctx.fillStyle = coreColor;
+  ctx.globalAlpha = 0.72;
+  ctx.beginPath();
+  ctx.arc(aimX * 102, aimY * 102, 2.6, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 
-  // Shoulders / Tunic
-  const bodyGrad = ctx.createRadialGradient(-4, -4, 2, 0, 0, 17);
-  bodyGrad.addColorStop(0, '#60a5fa');
-  bodyGrad.addColorStop(0.65, '#1e3a8a');
-  bodyGrad.addColorStop(1, '#0f172a');
-  ctx.fillStyle = bodyGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, 15, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#fbbf24';
-  ctx.lineWidth = 2;
-  ctx.stroke();
+  // Select animated hero sprite frame & squash-and-stretch
+  const frame = opts.dashing
+    ? HERO_FRAMES.DASH
+    : opts.attacking
+    ? HERO_FRAMES.ATTACK
+    : moving
+    ? Math.floor(nowSec * 9.5) % 2 === 0
+      ? HERO_FRAMES.RUN_0
+      : HERO_FRAMES.RUN_1
+    : Math.floor(nowSec * 2.6) % 2 === 0
+    ? HERO_FRAMES.IDLE_0
+    : HERO_FRAMES.IDLE_1;
 
-  // Hooded Crown & Glowing Arcane Eyes
-  ctx.fillStyle = '#0f172a';
-  ctx.beginPath();
-  ctx.arc(aimX * 3, aimY * 3, 9, 0, Math.PI * 2);
-  ctx.fill();
+  const baseSx = opts.dashing ? 1.14 : opts.attacking ? 1.07 : 1;
+  const baseSy = opts.dashing ? 0.88 : opts.attacking ? 0.94 : 1;
+  const scaleX = (opts.scaleX ?? 1) * baseSx;
+  const scaleY = (opts.scaleY ?? 1) * baseSy;
+  const variant: HeroSpriteVariant = blinkFlash ? 'flash' : 'normal';
 
+  const drawn = heroTileset.draw(ctx, 'vaelen', {
+    x: 0,
+    y: -3,
+    size: 48,
+    frame,
+    flipX,
+    scaleX,
+    scaleY,
+    variant,
+  });
+
+  if (!drawn) {
+    // Clean flat vector fallback (zero gradients)
+    ctx.save();
+    ctx.rotate(aimAngle + Math.PI);
+    const flutter = Math.sin(nowSec * 12) * 3.5;
+    ctx.fillStyle = opts.dashing ? '#7dd3fc' : '#1d4ed8';
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-4, -12);
+    ctx.quadraticCurveTo(14, -15 + flutter, 22, -7 + flutter);
+    ctx.lineTo(18, 0);
+    ctx.lineTo(22, 7 - flutter);
+    ctx.quadraticCurveTo(14, 15 - flutter, -4, 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = blinkFlash ? '#ffffff' : '#1e3a8a';
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#3b82f6';
+    ctx.beginPath();
+    ctx.arc(-3, -3, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(aimX * 3, aimY * 3, 9, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.rotate(aimAngle);
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(6.5, -3, 1.8, 0, Math.PI * 2);
+    ctx.arc(6.5, 3, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Layered Active Core Crystal Cue along Aim Vector (zero shadowBlur, zero gradients)
   ctx.save();
   ctx.rotate(aimAngle);
-  ctx.fillStyle = '#fef08a';
-  ctx.beginPath();
-  ctx.arc(6.5, -3, 1.8, 0, Math.PI * 2);
-  ctx.arc(6.5, 3, 1.8, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Tri-Socketed Aether Wand + Glowing Crystal Tip
-  ctx.strokeStyle = '#d97706';
-  ctx.lineWidth = 3.5;
-  ctx.beginPath();
-  ctx.moveTo(8, 8);
-  ctx.lineTo(25, 5);
-  ctx.stroke();
-
-  // Zero-blur translucent glow halo + crystal tip
+  const tipX = opts.attacking ? 26 : 22;
   ctx.fillStyle = coreColor;
-  ctx.globalAlpha = 0.28;
+  ctx.globalAlpha = opts.attacking ? 0.42 : 0.26;
   ctx.beginPath();
-  ctx.arc(27, 5, 9, 0, Math.PI * 2);
+  ctx.arc(tipX, 0, opts.attacking ? 10.5 : 7.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.globalAlpha = 1;
+  ctx.fillStyle = coreColor;
   ctx.beginPath();
-  ctx.moveTo(31, 4);
-  ctx.lineTo(24, 1);
-  ctx.lineTo(24, 9);
+  ctx.moveTo(tipX + 5, 0);
+  ctx.lineTo(tipX - 2, -3.5);
+  ctx.lineTo(tipX - 2, 3.5);
   ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(tipX, 0, 2, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
-  // Orbiting Grimoire Orb (layered glow halo, zero shadowBlur)
+  // Orbiting Grimoire Orb (layered flat glow halo)
   const orbAngle = nowSec * 2.8;
-  const ox = Math.cos(orbAngle) * 23;
-  const oy = Math.sin(orbAngle) * 23;
-  ctx.fillStyle = 'rgba(251, 191, 36, 0.3)';
+  const ox = Math.cos(orbAngle) * 24;
+  const oy = Math.sin(orbAngle) * 24;
+  ctx.fillStyle = 'rgba(251, 191, 36, 0.28)';
   ctx.beginPath();
-  ctx.arc(ox, oy, 7.5, 0, Math.PI * 2);
+  ctx.arc(ox, oy, 7, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = '#fef3c7';
   ctx.beginPath();
-  ctx.arc(ox, oy, 3.6, 0, Math.PI * 2);
+  ctx.arc(ox, oy, 3.2, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.restore();
@@ -211,119 +276,188 @@ export function drawSeraphina(
     phaseTimer: number;
     slashTimer: number;
     dashTimer: number;
+    attacking?: boolean;
+    hitFlash?: boolean;
+    scaleX?: number;
+    scaleY?: number;
   }
 ): void {
-  // Subtle Squash & Stretch based on vertical velocity
-  let sx = 1;
-  let sy = 1;
-  if (!opts.onGround) {
+  // Responsive Squash & Stretch based on dash, vertical velocity & caller overrides
+  let sx = opts.scaleX ?? 1;
+  let sy = opts.scaleY ?? 1;
+  if (opts.dashTimer > 0) {
+    sx *= 1.14;
+    sy *= 0.88;
+  } else if (!opts.onGround) {
     const stretch = Math.min(0.14, Math.abs(opts.vy) * 0.00022);
-    sx = 1 - stretch;
-    sy = 1 + stretch;
+    sx *= 1 - stretch;
+    sy *= 1 + stretch;
   }
 
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(sx, sy);
 
-  if (opts.invuln > 0 && Math.floor(opts.invuln * 22) % 2 === 0) ctx.globalAlpha = 0.45;
-  if (opts.phaseTimer > 0) ctx.globalAlpha = 0.55;
+  const blinkFlash =
+    Boolean(opts.hitFlash) ||
+    (opts.invuln > 0 && Math.floor(opts.invuln * 20) % 2 === 0);
+  if (opts.invuln > 0 && Math.floor(opts.invuln * 22) % 2 === 0) ctx.globalAlpha = 0.56;
+  if (opts.phaseTimer > 0) ctx.globalAlpha = 0.68;
 
-  // Flowing Crimson Half-Cape (reacts to movement)
-  const runCycle = Math.abs(opts.vx) > 20 ? Math.sin(nowSec * 16) : Math.sin(nowSec * 3) * 0.3;
-  ctx.fillStyle = opts.phaseTimer > 0 ? '#a855f7' : '#be123c';
-  ctx.strokeStyle = '#fbbf24';
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.moveTo(-facing * 4, -10);
-  ctx.quadraticCurveTo(-facing * (18 + Math.abs(opts.vx) * 0.02), -2 + runCycle * 4, -facing * 20, 14 + runCycle * 3);
-  ctx.lineTo(-facing * 6, 12);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Brass Greaves & Animated Legs
-  const legSwing = opts.onGround && Math.abs(opts.vx) > 20 ? Math.sin(nowSec * 16) * 5 : 2;
-  ctx.strokeStyle = '#d97706';
-  ctx.lineWidth = 5;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(-4, 8);
-  ctx.lineTo(-4 - legSwing, h / 2 - 2);
-  ctx.moveTo(4, 8);
-  ctx.lineTo(4 + legSwing, h / 2 - 2);
-  ctx.stroke();
-
-  // Armored Torso (Cobalt & Clockwork Brass)
-  const armorGrad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
-  armorGrad.addColorStop(0, opts.phaseTimer > 0 ? '#d8b4fe' : '#38bdf8');
-  armorGrad.addColorStop(1, opts.phaseTimer > 0 ? '#6b21a8' : '#1e3a8a');
-  ctx.fillStyle = armorGrad;
-  ctx.strokeStyle = '#fde68a';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.roundRect(-w / 2 + 2, -9, w - 4, 21, 6);
-  ctx.fill();
-  ctx.stroke();
-
-  // Clockwork Chest Core
-  ctx.fillStyle = '#fbbf24';
-  ctx.beginPath();
-  ctx.arc(facing * 2, 0, 3.2, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Plumed Dragoon Helm
-  ctx.fillStyle = '#0f172a';
-  ctx.strokeStyle = '#e2e8f0';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.arc(0, -15, 9.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Glowing Visor Slit
-  ctx.fillStyle = '#38bdf8';
-  ctx.fillRect(facing > 0 ? 1 : -8, -17, 7, 3);
-
-  // Aim Sightline + Ornate Brass Flintlock Musket
-  ctx.strokeStyle = 'rgba(253, 224, 71, 0.34)';
+  // Diegetic Aim Sightline (crisp solid ray + gold reticle dot)
+  ctx.save();
+  ctx.strokeStyle = 'rgba(253, 224, 71, 0.28)';
   ctx.lineWidth = 1.5;
-  ctx.setLineDash([5, 5]);
   ctx.beginPath();
-  ctx.moveTo(0, -2);
-  ctx.lineTo(aimX * 92, aimY * 92);
+  ctx.moveTo(aimX * 14, -2 + aimY * 14);
+  ctx.lineTo(aimX * 92, -2 + aimY * 92);
   ctx.stroke();
-  ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(254, 240, 138, 0.72)';
+  ctx.beginPath();
+  ctx.arc(aimX * 92, -2 + aimY * 92, 2.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 
+  const running = opts.onGround && Math.abs(opts.vx) > 20;
+  const frame =
+    opts.dashTimer > 0 || opts.phaseTimer > 0
+      ? HERO_FRAMES.DASH
+      : opts.slashTimer > 0 || opts.attacking
+      ? HERO_FRAMES.ATTACK
+      : running
+      ? Math.floor(nowSec * 10.5) % 2 === 0
+        ? HERO_FRAMES.RUN_0
+        : HERO_FRAMES.RUN_1
+      : !opts.onGround
+      ? Math.abs(opts.vx) > 150
+        ? HERO_FRAMES.DASH
+        : HERO_FRAMES.RUN_0
+      : Math.floor(nowSec * 2.6) % 2 === 0
+      ? HERO_FRAMES.IDLE_0
+      : HERO_FRAMES.IDLE_1;
+
+  const variant: HeroSpriteVariant = blinkFlash
+    ? 'flash'
+    : opts.phaseTimer > 0
+    ? 'phase'
+    : 'normal';
+
+  const drawn = heroTileset.draw(ctx, 'seraphina', {
+    x: 0,
+    y: -2,
+    size: 50,
+    frame,
+    flipX: facing < 0,
+    scaleX: sx,
+    scaleY: sy,
+    variant,
+  });
+
+  if (!drawn) {
+    // Clean flat vector fallback (zero gradients)
+    ctx.save();
+    ctx.scale(sx, sy);
+
+    const runCycle = Math.abs(opts.vx) > 20 ? Math.sin(nowSec * 16) : Math.sin(nowSec * 3) * 0.3;
+    ctx.fillStyle = opts.phaseTimer > 0 ? '#a855f7' : '#be123c';
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-facing * 4, -10);
+    ctx.quadraticCurveTo(
+      -facing * (18 + Math.abs(opts.vx) * 0.02),
+      -2 + runCycle * 4,
+      -facing * 20,
+      14 + runCycle * 3
+    );
+    ctx.lineTo(-facing * 6, 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    const legSwing = opts.onGround && Math.abs(opts.vx) > 20 ? Math.sin(nowSec * 16) * 5 : 2;
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-4, 8);
+    ctx.lineTo(-4 - legSwing, h / 2 - 2);
+    ctx.moveTo(4, 8);
+    ctx.lineTo(4 + legSwing, h / 2 - 2);
+    ctx.stroke();
+
+    ctx.fillStyle = blinkFlash ? '#ffffff' : opts.phaseTimer > 0 ? '#9333ea' : '#1e3a8a';
+    ctx.strokeStyle = '#fde68a';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-w / 2 + 2, -9, w - 4, 21, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.arc(facing * 2, 0, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, -15, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(facing > 0 ? 1 : -8, -17, 7, 3);
+    ctx.restore();
+  }
+
+  // Crisp Ornate Brass Flintlock Cue oriented along exact 360° Aim Vector
   const aimAngle = Math.atan2(aimY, aimX);
   ctx.save();
   ctx.translate(0, -2);
   ctx.rotate(aimAngle);
-  // Stock & Brass Barrel
   ctx.fillStyle = '#78350f';
-  ctx.fillRect(2, -2.5, 10, 5);
+  ctx.fillRect(6, -2, 8, 4);
   ctx.fillStyle = '#fbbf24';
-  ctx.fillRect(10, -2, 16, 4);
+  ctx.fillRect(13, -1.5, 13, 3);
   ctx.fillStyle = '#fef08a';
-  ctx.fillRect(24, -2.5, 3, 5);
+  ctx.fillRect(24, -2, 3, 4);
+  if (opts.attacking && opts.slashTimer <= 0) {
+    ctx.fillStyle = 'rgba(254, 240, 138, 0.5)';
+    ctx.beginPath();
+    ctx.arc(29, 0, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(28, 0, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 
-  // Silver Rapier Cleave Arc (fast layered stroke glow, zero shadowBlur)
+  // Dramatic Wide Multi-Arc Silver & Gold Rapier Cleave Smear (zero shadowBlur)
   if (opts.slashTimer > 0) {
-    const progress = 1 - opts.slashTimer / 0.16;
-    const startA = facing > 0 ? -1.0 : Math.PI - 1.0;
-    const endA = facing > 0 ? 1.0 : Math.PI + 1.0;
+    const progress = Math.max(0, Math.min(1, 1 - opts.slashTimer / 0.16));
+    const fade = 1 - progress * 0.45;
+    const startA = facing > 0 ? -1.15 : Math.PI - 1.15;
+    const endA = facing > 0 ? 1.1 : Math.PI + 1.1;
     ctx.save();
-    ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
-    ctx.lineWidth = 14 * (1 - progress * 0.4);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = `rgba(251, 191, 36, ${(0.34 * fade).toFixed(2)})`;
+    ctx.lineWidth = 17 * fade;
     ctx.beginPath();
-    ctx.arc(facing * 16, 0, 46, startA, endA);
+    ctx.arc(facing * 16, 0, 48, startA, endA);
     ctx.stroke();
 
-    ctx.strokeStyle = '#fef08a';
-    ctx.lineWidth = 5.5 * (1 - progress * 0.4);
+    ctx.strokeStyle = `rgba(254, 240, 138, ${(0.92 * fade).toFixed(2)})`;
+    ctx.lineWidth = 7 * fade;
     ctx.beginPath();
-    ctx.arc(facing * 16, 0, 46, startA, endA);
+    ctx.arc(facing * 16, 0, 48, startA + 0.08, endA - 0.08);
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(248, 250, 252, ${(0.95 * fade).toFixed(2)})`;
+    ctx.lineWidth = 3 * fade;
+    ctx.beginPath();
+    ctx.arc(facing * 16, 0, 40, startA + 0.18, endA - 0.16);
     ctx.stroke();
     ctx.restore();
   }
@@ -342,87 +476,154 @@ export function drawKaelen(
   aimY: number,
   boltLoaded: boolean,
   nowSec: number,
-  opts: { invuln?: number; rolling?: boolean; moveSpeed?: number } = {}
+  opts: {
+    invuln?: number;
+    rolling?: boolean;
+    moveSpeed?: number;
+    attacking?: boolean;
+    hitFlash?: boolean;
+    scaleX?: number;
+    scaleY?: number;
+  } = {}
 ): void {
   const aimAngle = Math.atan2(aimY, aimX);
-  const bob = Math.sin(nowSec * 10) * (opts.moveSpeed && opts.moveSpeed > 25 ? 2 : 0.6);
+  const moving = (opts.moveSpeed ?? 0) > 25;
+  const bob = opts.rolling ? 0 : Math.sin(nowSec * 10) * (moving ? 1.7 : 0.6);
+  const flipX = aimX < -0.02;
 
-  drawDropShadow(ctx, x, y + 12, 16, 9);
+  drawDropShadow(ctx, x, y + 14, 16, 8);
 
   ctx.save();
   ctx.translate(x, y + bob);
+  const blinkFlash =
+    Boolean(opts.hitFlash) ||
+    Boolean(opts.invuln && opts.invuln > 0 && Math.floor(opts.invuln * 20) % 2 === 0);
   if (opts.invuln && opts.invuln > 0 && Math.floor(opts.invuln * 22) % 2 === 0) {
-    ctx.globalAlpha = 0.48;
+    ctx.globalAlpha = 0.62;
   }
 
-  // Aim Sightline
+  // Crisp Emerald Aim Sightline + Crossbow Aim Reticle (zero dashed-path cost)
   ctx.save();
-  ctx.strokeStyle = 'rgba(52, 211, 153, 0.34)';
-  ctx.lineWidth = 1.8;
-  ctx.setLineDash([6, 6]);
+  ctx.strokeStyle = boltLoaded ? 'rgba(52, 211, 153, 0.34)' : 'rgba(148, 163, 184, 0.24)';
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(aimX * 112, aimY * 112);
+  ctx.moveTo(aimX * 16, aimY * 16);
+  ctx.lineTo(aimX * 110, aimY * 110);
   ctx.stroke();
-  ctx.setLineDash([]);
+
+  const rx = aimX * 110;
+  const ry = aimY * 110;
+  ctx.strokeStyle = boltLoaded ? 'rgba(52, 211, 153, 0.78)' : 'rgba(203, 213, 225, 0.45)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(rx, ry, 5, 0, Math.PI * 2);
+  ctx.stroke();
+  if (boltLoaded) {
+    ctx.fillStyle = '#a7f3d0';
+    ctx.beginPath();
+    ctx.arc(rx, ry, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 
-  // Emerald Hooded Cloak & Leather Pauldrons
+  const frame = opts.rolling
+    ? HERO_FRAMES.DASH
+    : opts.attacking
+    ? HERO_FRAMES.ATTACK
+    : moving
+    ? Math.floor(nowSec * 9.5) % 2 === 0
+      ? HERO_FRAMES.RUN_0
+      : HERO_FRAMES.RUN_1
+    : Math.floor(nowSec * 2.6) % 2 === 0
+    ? HERO_FRAMES.IDLE_0
+    : HERO_FRAMES.IDLE_1;
+
+  const baseSx = opts.rolling ? 1.15 : opts.attacking ? 1.07 : 1;
+  const baseSy = opts.rolling ? 0.86 : opts.attacking ? 0.94 : 1;
+  const scaleX = (opts.scaleX ?? 1) * baseSx;
+  const scaleY = (opts.scaleY ?? 1) * baseSy;
+  const variant: HeroSpriteVariant = blinkFlash ? 'flash' : 'normal';
+
+  const drawn = heroTileset.draw(ctx, 'kaelen', {
+    x: 0,
+    y: -3,
+    size: 48,
+    frame,
+    flipX,
+    scaleX,
+    scaleY,
+    variant,
+  });
+
+  if (!drawn) {
+    // Clean flat vector fallback (zero gradients)
+    ctx.save();
+    ctx.rotate(aimAngle);
+    const flutter = Math.sin(nowSec * 11) * 2.5;
+    ctx.fillStyle = '#065f46';
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-2, -13);
+    ctx.quadraticCurveTo(-18, -12 + flutter, -21, 0);
+    ctx.quadraticCurveTo(-18, 12 - flutter, -2, 13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#78350f';
+    ctx.beginPath();
+    ctx.ellipse(0, -11, 6, 4.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 11, 6, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = blinkFlash ? '#ffffff' : '#064e3b';
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#10b981';
+    ctx.beginPath();
+    ctx.arc(-2, -2, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#d1fae5';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Layered Mechanical Tether-Crossbow Aim Cue + Glowing Emerald Bolt Tip
   ctx.save();
   ctx.rotate(aimAngle);
-
-  // Flowing cloak back
-  const flutter = Math.sin(nowSec * 11) * 2.5;
-  ctx.fillStyle = '#065f46';
-  ctx.strokeStyle = '#34d399';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(-2, -13);
-  ctx.quadraticCurveTo(-18, -12 + flutter, -21, 0);
-  ctx.quadraticCurveTo(-18, 12 - flutter, -2, 13);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Leather Shoulder Pauldrons
-  ctx.fillStyle = '#78350f';
-  ctx.beginPath();
-  ctx.ellipse(0, -11, 6, 4.5, 0, 0, Math.PI * 2);
-  ctx.ellipse(0, 11, 6, 4.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Hood
-  const hoodGrad = ctx.createRadialGradient(-2, -2, 2, 0, 0, 13);
-  hoodGrad.addColorStop(0, '#34d399');
-  hoodGrad.addColorStop(1, '#064e3b');
-  ctx.fillStyle = hoodGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, 12, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#d1fae5';
-  ctx.lineWidth = 1.8;
-  ctx.stroke();
-
-  // Mechanical Tether-Crossbow
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(11, -13);
-  ctx.quadraticCurveTo(21, 0, 11, 13);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#34d399';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(11, -12);
-  ctx.lineTo(boltLoaded ? 7 : 13, 0);
-  ctx.lineTo(11, 12);
-  ctx.stroke();
-
   ctx.fillStyle = '#92400e';
-  ctx.fillRect(6, -2.5, 16, 5);
+  ctx.fillRect(8, -2, 13, 4);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(14, -9);
+  ctx.quadraticCurveTo(21, 0, 14, 9);
+  ctx.stroke();
 
+  if (boltLoaded) {
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.34)';
+    ctx.beginPath();
+    ctx.arc(23, 0, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#34d399';
+    ctx.beginPath();
+    ctx.moveTo(27, 0);
+    ctx.lineTo(20, -3);
+    ctx.lineTo(20, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ecfdf5';
+    ctx.beginPath();
+    ctx.arc(22.5, 0, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
+
   ctx.restore();
 }
 
@@ -565,15 +766,27 @@ export function drawCitadelEnemy(
     ctx.translate(e.x, e.y - 6);
     const coneAngle = dir > 0 ? 0 : Math.PI;
     const coneSpread = 0.36;
-    const coneGrad = ctx.createRadialGradient(0, 0, 8, 0, 0, e.detectRange * 0.85);
-    coneGrad.addColorStop(0, e.alerted ? 'rgba(244, 63, 94, 0.22)' : 'rgba(251, 191, 36, 0.13)');
-    coneGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = coneGrad;
+    const coneR = e.detectRange * 0.85;
+    const a1 = coneAngle - coneSpread;
+    const a2 = coneAngle + coneSpread;
+
+    // Fast flat translucent vision wedge (zero per-frame gradient)
+    ctx.fillStyle = e.alerted ? 'rgba(244, 63, 94, 0.14)' : 'rgba(251, 191, 36, 0.08)';
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.arc(0, 0, e.detectRange * 0.85, coneAngle - coneSpread, coneAngle + coneSpread);
+    ctx.arc(0, 0, coneR, a1, a2);
     ctx.closePath();
     ctx.fill();
+
+    // Subtle crisp leading rays
+    ctx.strokeStyle = e.alerted ? 'rgba(251, 113, 133, 0.38)' : 'rgba(251, 191, 36, 0.24)';
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a1) * coneR, Math.sin(a1) * coneR);
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a2) * coneR, Math.sin(a2) * coneR);
+    ctx.stroke();
     ctx.restore();
   }
 

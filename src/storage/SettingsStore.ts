@@ -83,6 +83,7 @@ interface StoredSettings {
   playerName: string;
   showEnemyRange: boolean;
   aimAssist: boolean;
+  hapticsEnabled: boolean;
   graphicsQuality: GraphicsQualityMode;
   mobileControlStyle: MobileControlStyle;
   touchOpacity: number;
@@ -139,6 +140,7 @@ class SettingsStore {
       playerName: '',
       showEnemyRange: true,
       aimAssist: true,
+      hapticsEnabled: true,
       graphicsQuality: 'auto',
       mobileControlStyle: 'joystick',
       touchOpacity: 0.86,
@@ -167,6 +169,7 @@ class SettingsStore {
         playerName,
         showEnemyRange: parsed.showEnemyRange !== false,
         aimAssist: parsed.aimAssist !== false,
+        hapticsEnabled: parsed.hapticsEnabled !== false,
         graphicsQuality,
         mobileControlStyle,
         touchOpacity: typeof parsed.touchOpacity === 'number' ? parsed.touchOpacity : 0.86,
@@ -227,6 +230,16 @@ class SettingsStore {
   public setAimAssist(enabled: boolean): void {
     if (this.state.aimAssist === enabled) return;
     this.state.aimAssist = enabled;
+    this.persist();
+  }
+
+  public getHapticsEnabled(): boolean {
+    return this.state.hapticsEnabled;
+  }
+
+  public setHapticsEnabled(enabled: boolean): void {
+    if (this.state.hapticsEnabled === enabled) return;
+    this.state.hapticsEnabled = enabled;
     this.persist();
   }
 
@@ -347,6 +360,7 @@ export function applyTouchLayoutToRoot(
     el.style.top = `${(pl.yPct * 100).toFixed(2)}%`;
     el.style.right = 'auto';
     el.style.bottom = 'auto';
+    el.style.setProperty('--touch-scale', pl.scale.toFixed(2));
     el.style.transform = `translate(-50%, -50%) scale(${pl.scale.toFixed(2)})`;
     if (def.id !== 'minimap') {
       el.style.opacity = String(opacity);
