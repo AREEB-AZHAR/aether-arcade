@@ -87,6 +87,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
   const render = () => {
     const playerName = settingsStore.getPlayerName();
     const showRange = settingsStore.getShowEnemyRange();
+    const showFps = settingsStore.getShowFpsCounter();
     const aimAssist = settingsStore.getAimAssist();
     const hapticsEnabled = settingsStore.getHapticsEnabled();
     const qualityMode = settingsStore.getGraphicsQuality();
@@ -187,6 +188,16 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
               <div class="toggle-sub">Subtle vibration on hits, critical strikes &amp; dashes</div>
             </div>
             <input type="checkbox" id="st-haptics-toggle" class="toggle-checkbox" ${hapticsEnabled ? 'checked' : ''} />
+          </label>
+        </div>
+
+        <div class="settings-section">
+          <label class="toggle-row" for="st-fps-toggle">
+            <div>
+              <div class="toggle-title">Show FPS Counter</div>
+              <div class="toggle-sub">Display live frame rate in the bottom-right corner during play</div>
+            </div>
+            <input type="checkbox" id="st-fps-toggle" class="toggle-checkbox" ${showFps ? 'checked' : ''} />
           </label>
         </div>
 
@@ -324,6 +335,10 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): () => void {
 
     overlay.querySelector<HTMLInputElement>('#st-haptics-toggle')?.addEventListener('change', (e) => {
       settingsStore.setHapticsEnabled((e.target as HTMLInputElement).checked);
+    });
+
+    overlay.querySelector<HTMLInputElement>('#st-fps-toggle')?.addEventListener('change', (e) => {
+      settingsStore.setShowFpsCounter((e.target as HTMLInputElement).checked);
     });
 
     overlay.querySelector('#st-open-touch-editor')?.addEventListener('click', () => {

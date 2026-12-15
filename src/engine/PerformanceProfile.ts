@@ -1,8 +1,11 @@
 /**
- * Adaptive Cross-Platform Performance Profile for AetherEngine.
- * Detects low-to-mid mobile hardware, tracks rolling frame-time with zero GC allocations,
- * automatically steps down quality tiers if average frame time exceeds 22ms (<45 FPS),
- * and exposes DPR, parallax, particle, ambient vector, and minimap cadence budgets.
+ * Adaptive Cross-Platform Performance Profile for AetherEngine (v1.6.0).
+ * - Defaults ALL mobile devices in 'auto' mode to 'low' (Performance) tier so budget/mid
+ *   8-core Android phones with weak GPUs start at silky-smooth 60 FPS immediately.
+ * - Caps mobile 'low' DPR to 0.75x (crisp nearest-neighbor pixel art via CSS pixelated scaling),
+ *   cutting GPU fill-rate by 44% vs 1.0x and 64% vs 1.25x.
+ * - Tracks rolling frame-time over a responsive 24-frame window with zero GC allocations,
+ *   clamping slow frames instead of discarding them.
  */
 
 import { getRuntimePlatform, isMobilePlatform, type RuntimePlatform } from './Platform';
@@ -10,9 +13,9 @@ import { getRuntimePlatform, isMobilePlatform, type RuntimePlatform } from './Pl
 export type GraphicsQualityMode = 'auto' | 'low' | 'balanced' | 'high';
 export type PerformanceTier = 'low' | 'balanced' | 'high';
 
-const FRAME_WINDOW = 90;
-const STEP_DOWN_AVG_MS = 22;
-const STEP_DOWN_COOLDOWN_FRAMES = 180;
+const FRAME_WINDOW = 24;
+const STEP_DOWN_AVG_MS = 23;
+const STEP_DOWN_COOLDOWN_FRAMES = 90;
 
 class PerformanceProfileManager {
   private mode: GraphicsQualityMode = 'auto';
@@ -25,6 +28,7 @@ class PerformanceProfileManager {
   private ringFilled = 0;
   private ringSum = 0;
   private cooldownFrames = 0;
+  private lastAvgFrameMs = 16.67;
 
   private listeners = new Set<() => void>();
 
@@ -36,18 +40,9 @@ class PerformanceProfileManager {
     const platform = getRuntimePlatform();
     this.detectedForPlatform = platform;
 
-    if (platform === 'desktop') {
-      this.autoTier = 'high';
-      return;
-    }
-
-    const cores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency ?? 4) : 4;
-    const deviceMem =
-      typeof navigator !== 'undefined'
-        ? ((navigator as { deviceMemory?: number }).deviceMemory ?? 4)
-        : 4;
-
-    this.autoTier = cores <= 4 || deviceMem <= 4 ? 'low' : 'balanced';
+    // Desktop defaults to crisp 'high'; ALL mobile devices default to ultra-lean 'low' (Performance)
+    // in 'auto' mode because budget/mid 8-core Android phones often have fill-rate-limited GPUs.
+    this.autoTier = platform === 'desktop' ? 'high' : 'low';
   }
 
   private ensurePlatformSynced(): void {
@@ -67,6 +62,7 @@ class PerformanceProfileManager {
     this.ringFilled = 0;
     this.ringSum = 0;
     this.cooldownFrames = 0;
+    this.lastAvgFrameMs = 16.67;
   }
 
   /**
@@ -119,35 +115,38 @@ class PerformanceProfileManager {
   }
 
   /**
-   * Zero-allocation rolling 90-frame monitor.
-   * In 'auto' mode, if average frame interval exceeds 22ms (<45 FPS), steps down
-   * high -> balanced -> low with a 180-frame cooldown to prevent oscillation.
+   * Zero-allocation rolling 24-frame monitor.
+   * Tracks real avg frame time for all modes (for anti-spiral substep cap + FPS meter),
+   * and in 'auto' mode steps down high -> balanced -> low if avg > 23ms (< 43 FPS).
    */
   public recordFrameMs(frameMs: number): void {
+    if (frameMs <= 0) return;
+    // Clamp severe lag spikes (e.g. 120-200ms) rather than discarding them so auto step-down works!
+    const sample = frameMs > 200 ? 200 : frameMs;
+
+    if (this.ringFilled < FRAME_WINDOW) {
+      this.frameRing[this.ringIndex] = sample;
+      this.ringSum += sample;
+      this.ringFilled++;
+    } else {
+      this.ringSum += sample - this.frameRing[this.ringIndex];
+      this.frameRing[this.ringIndex] = sample;
+    }
+    this.ringIndex = (this.ringIndex + 1) % FRAME_WINDOW;
+    this.lastAvgFrameMs = this.ringSum / Math.max(1, this.ringFilled);
+
     if (this.mode !== 'auto') return;
     this.ensurePlatformSynced();
     if (this.autoTier === 'low') return;
-    if (frameMs <= 0 || frameMs > 250) return;
 
     if (this.cooldownFrames > 0) {
       this.cooldownFrames--;
       return;
     }
 
-    if (this.ringFilled < FRAME_WINDOW) {
-      this.frameRing[this.ringIndex] = frameMs;
-      this.ringSum += frameMs;
-      this.ringFilled++;
-    } else {
-      this.ringSum += frameMs - this.frameRing[this.ringIndex];
-      this.frameRing[this.ringIndex] = frameMs;
-    }
-    this.ringIndex = (this.ringIndex + 1) % FRAME_WINDOW;
-
     if (this.ringFilled < FRAME_WINDOW) return;
 
-    const avgMs = this.ringSum / FRAME_WINDOW;
-    if (avgMs > STEP_DOWN_AVG_MS) {
+    if (this.lastAvgFrameMs > STEP_DOWN_AVG_MS) {
       this.autoTier = this.autoTier === 'high' ? 'balanced' : 'low';
       this.ringIndex = 0;
       this.ringFilled = 0;
@@ -157,31 +156,47 @@ class PerformanceProfileManager {
     }
   }
 
+  public getRollingAvgFrameMs(): number {
+    return this.lastAvgFrameMs;
+  }
+
   public getCanvasDpr(): number {
     const tier = this.getTier();
     const nativeDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    if (tier === 'low') return 1.0;
+    const mobile = isMobilePlatform();
+    if (tier === 'low') return mobile ? 0.75 : 1.0;
     if (tier === 'balanced') {
-      return isMobilePlatform() ? Math.min(nativeDpr, 1.25) : Math.min(nativeDpr, 1.5);
+      return mobile ? 1.0 : Math.min(nativeDpr, 1.5);
     }
-    return Math.min(nativeDpr, 2);
+    return mobile ? Math.min(nativeDpr, 1.5) : Math.min(nativeDpr, 2);
   }
 
   public getParallaxLayerCount(): number {
-    return this.getTier() === 'low' ? 2 : 3;
+    const tier = this.getTier();
+    if (tier === 'low') return 1;
+    if (tier === 'balanced') return 2;
+    return 3;
+  }
+
+  /** Offscreen static world chunk resolution scale (0.5x = 256KB/chunk on mobile low tier). */
+  public getChunkScale(): number {
+    const tier = this.getTier();
+    if (tier === 'low') return 0.5;
+    if (tier === 'balanced') return isMobilePlatform() ? 0.75 : 1.0;
+    return 1.0;
   }
 
   public getMaxParticles(): number {
     const tier = this.getTier();
-    if (tier === 'low') return 90;
-    if (tier === 'balanced') return 170;
-    return 300;
+    if (tier === 'low') return 55;
+    if (tier === 'balanced') return 140;
+    return 260;
   }
 
   public getParticleScale(): number {
     const tier = this.getTier();
-    if (tier === 'low') return 0.55;
-    if (tier === 'balanced') return 0.8;
+    if (tier === 'low') return 0.45;
+    if (tier === 'balanced') return 0.75;
     return 1.0;
   }
 
@@ -194,8 +209,8 @@ class PerformanceProfileManager {
 
   public getMinimapInterval(): number {
     const tier = this.getTier();
-    if (tier === 'low') return 6;
-    if (tier === 'balanced') return 5;
+    if (tier === 'low') return 12;
+    if (tier === 'balanced') return 6;
     return 3;
   }
 }

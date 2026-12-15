@@ -15,16 +15,19 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        configureWebViewHardwareAcceleration();
+        configureWebViewPerformance();
         enableImmersiveFullscreen();
     }
 
-    private void configureWebViewHardwareAcceleration() {
+    private void configureWebViewPerformance() {
         if (getBridge() == null) return;
         WebView webView = getBridge().getWebView();
         if (webView == null) return;
 
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // Keep LAYER_TYPE_NONE (default) with android:hardwareAccelerated="true" in AndroidManifest.xml.
+        // Permanent LAYER_TYPE_HARDWARE forces an extra full-screen FBO copy on top of Chromium's
+        // GPU compositor every frame, causing severe stutter and VRAM pressure on budget/mid Android GPUs.
+        webView.setLayerType(View.LAYER_TYPE_NONE, null);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setLongClickable(false);
         webView.setOnLongClickListener(v -> true);

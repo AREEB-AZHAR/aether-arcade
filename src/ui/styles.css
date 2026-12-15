@@ -603,6 +603,9 @@ html, body, #app {
   width: 100%;
   height: 100%;
   cursor: crosshair;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  transform: translateZ(0);
 }
 
 .shell-controls-bar {
@@ -871,6 +874,17 @@ html, body, #app {
   border-radius: inherit;
   border: 1.5px solid rgba(251, 191, 36, 0.32);
   pointer-events: none;
+}
+
+.touch-btn.yank-pinned {
+  border-color: #fde68a !important;
+  background: rgba(180, 83, 9, 0.88) !important;
+}
+
+.touch-btn.yank-crit {
+  border-color: #fef08a !important;
+  background: rgba(217, 119, 6, 0.94) !important;
+  color: #fffbeb !important;
 }
 
 /* Classic 8-Way Arcane-Clockwork D-Pad (reuses moveStick slot & Customize HUD editor) */
@@ -1250,10 +1264,67 @@ html, body, #app {
   margin-top: 12px;
 }
 
-/* Compact Mobile Landscape HUD Refinements */
+/* Compact Mobile Landscape HUD Refinements & Zero-Blur GPU Compositor Fast-Path */
 :root[data-platform='mobile'] .hud-panel {
   padding: 6px 10px;
   border-radius: 11px;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+
+:root[data-platform='mobile'] .shell-controls-bar .btn {
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+
+:root[data-platform='mobile'] .touch-btn,
+:root[data-platform='mobile'] .touch-stick,
+:root[data-platform='mobile'] .stick-knob,
+:root[data-platform='mobile'] .dpad-arm,
+:root[data-platform='mobile'] .radar-card {
+  box-shadow: none !important;
+  filter: none !important;
+  transition: none !important;
+}
+
+:root[data-platform='mobile'] .touch-btn.on-cooldown {
+  opacity: 0.48 !important;
+  filter: none !important;
+}
+
+:root[data-platform='mobile'] .touch-btn.on-cooldown::before,
+:root[data-platform='mobile'] .touch-btn.on-cooldown::after {
+  content: none !important;
+  display: none !important;
+}
+
+/* Optional Live FPS & Frame-Time Readout Badge */
+.fps-badge {
+  position: fixed;
+  bottom: max(8px, env(safe-area-inset-bottom));
+  right: max(10px, env(safe-area-inset-right));
+  z-index: 26;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(6, 10, 20, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #6ee7b7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  pointer-events: none;
+  user-select: none;
+}
+
+.fps-badge.fps-warn {
+  color: #fde047;
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
+.fps-badge.fps-low {
+  color: #fb7185;
+  border-color: rgba(244, 63, 94, 0.6);
 }
 
 :root[data-platform='mobile'] .stat-bars {

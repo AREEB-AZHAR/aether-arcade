@@ -37,6 +37,7 @@ import {
 } from '../../engine/Physics';
 import { isMobilePlatform } from '../../engine/Platform';
 import { drawKaelen, drawSiegeEnemy, drawTelegraphRing } from '../../engine/SpriteRenderer';
+import { StaticChunkCache } from '../../engine/StaticChunkCache';
 import { SIEGE_TILES, worldArt } from '../../engine/WorldArt';
 import type { Circle, GameContext, GameMetadata, IGameInstance, Rect } from '../../engine/types';
 import { formatDurationMs } from '../../firebase/LeaderboardService';
@@ -251,6 +252,12 @@ export class ChronoSiegeGame implements IGameInstance {
   private lastDashPct = -1;
   private minimapFrameCount = 0;
   private minimapDirty = true;
+  private lastMiniPx = -99999;
+  private lastMiniPy = -99999;
+  private simTick = 0;
+  private yankCritReady = false;
+  private staticChunks = new StaticChunkCache(512, 8);
+  private staticAtlasBaked = false;
 
   // Reusable zero-GC scratch containers for 60 FPS hot loops
   private tightBoundsScratch: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
@@ -330,7 +337,12 @@ export class ChronoSiegeGame implements IGameInstance {
     this.onCollectOrbBound = (kind, value) => this.handleCollectOrb(kind, value);
     this.loop = new GameLoop(
       (dt) => this.step(dt),
-      (nowSec, renderAlpha) => this.render(nowSec, renderAlpha)
+      (nowSec, renderAlpha) => this.render(nowSec, renderAlpha),
+      (wallDt) => {
+        if (this.started && !this.over && !this.victorySlowMo) {
+          this.elapsed += wallDt;
+        }
+      }
     );
     this.mountHud();
     this.setupInputs();
@@ -789,6 +801,12 @@ export class ChronoSiegeGame implements IGameInstance {
     this.lastDashPct = -1;
     this.minimapFrameCount = 0;
     this.minimapDirty = true;
+    this.lastMiniPx = -99999;
+    this.lastMiniPy = -99999;
+    this.simTick = 0;
+    this.yankCritReady = false;
+    this.staticChunks.clear();
+    this.staticAtlasBaked = false;
     this.rollGhostTimer = 0;
     this.ghostTrail.clear();
     this.orbPool.clear();
@@ -1101,19 +1119,8 @@ export class ChronoSiegeGame implements IGameInstance {
         : 'idle';
     if (state === this.lastYankHighlight) return;
     this.lastYankHighlight = state;
-    if (state === 'crit') {
-      btn.style.borderColor = '#fef08a';
-      btn.style.boxShadow = '0 0 18px rgba(251, 191, 36, 0.92), inset 0 0 10px rgba(254, 249, 195, 0.55)';
-      btn.style.filter = 'brightness(1.18)';
-    } else if (state === 'pinned') {
-      btn.style.borderColor = '#fde68a';
-      btn.style.boxShadow = '0 0 12px rgba(245, 158, 11, 0.72)';
-      btn.style.filter = 'brightness(1.06)';
-    } else {
-      btn.style.borderColor = '#fef3c7';
-      btn.style.boxShadow = '';
-      btn.style.filter = '';
-    }
+    btn.classList.toggle('yank-crit', state === 'crit');
+    btn.classList.toggle('yank-pinned', state === 'pinned');
   }
 
   private syncBars(force = false): void {
@@ -1313,7 +1320,7 @@ export class ChronoSiegeGame implements IGameInstance {
       return;
     }
     if (!this.started || this.over) return;
-    this.elapsed += dt;
+    this.simTick++;
 
     // Capture previous-tick positions for smooth 60/90/120Hz render interpolation
     p.prevX = p.x;
@@ -1372,9 +1379,20 @@ export class ChronoSiegeGame implements IGameInstance {
     this.orbPool.update(dt, p.x, p.y, 175, p.r + 14, this.onCollectOrbBound);
 
     const tightBounds = this.getTightVisibleBounds(this.tightBoundsScratch);
-    this.updateAiming(tightBounds);
+    if (this.input.mouse.active || this.input.touch.aiming || this.simTick % 3 === 0) {
+      this.updateAiming(tightBounds);
+    }
     this.camera.follow(p.x, p.y, p.aimX, p.aimY, 62, dt, 8.0);
     const stepBounds = this.getTightVisibleBounds(this.stepBoundsScratch);
+
+    // Throttled 10Hz yank-crit lineup check (moved out of render() hot path)
+    if (b.state === 'LOADED' || b.state === 'RECALLING') {
+      this.yankCritReady = false;
+      this.syncYankButton(false);
+    } else if (this.simTick % 6 === 0) {
+      this.yankCritReady = this.hasYankCritLineup(p.x, p.y, b.x, b.y, stepBounds);
+      this.syncYankButton(this.yankCritReady);
+    }
 
     // Update short-lived lightning tether visual arcs
     for (let i = this.lightningArcs.length - 1; i >= 0; i--) {
@@ -1741,18 +1759,21 @@ export class ChronoSiegeGame implements IGameInstance {
         }
       }
 
-      // Soft squad separation so multiple enemies remain tactically readable
-      for (let j = 0; j < this.world.enemies.length; j++) {
-        if (j === i) continue;
-        const other = this.world.enemies[j];
-        const sdx = e.x - other.x;
-        const sdy = e.y - other.y;
-        const sd = Math.hypot(sdx, sdy);
-        const minSep = e.r + other.r + 2;
-        if (sd > 0.01 && sd < minSep) {
-          const push = (minSep - sd) * 0.35;
-          e.x += (sdx / sd) * push;
-          e.y += (sdy / sd) * push;
+      // Soft squad separation staggered at 20Hz with squared-distance fast reject
+      if ((this.simTick + i) % 3 === 0) {
+        for (let j = 0; j < this.world.enemies.length; j++) {
+          if (j === i) continue;
+          const other = this.world.enemies[j];
+          const sdx = e.x - other.x;
+          const sdy = e.y - other.y;
+          const minSep = e.r + other.r + 2;
+          const sdSq = sdx * sdx + sdy * sdy;
+          if (sdSq > 0.0001 && sdSq < minSep * minSep) {
+            const sd = Math.sqrt(sdSq);
+            const push = (minSep - sd) * 0.45;
+            e.x += (sdx / sd) * push;
+            e.y += (sdy / sd) * push;
+          }
         }
       }
 
@@ -1760,7 +1781,6 @@ export class ChronoSiegeGame implements IGameInstance {
       resolveCircleObstacles(e, this.treeTrunks);
       resolveCircleObstacles(e, this.world.barrels);
       resolveCircleObstacles(e, this.world.crates);
-      resolveCircleRects(e, this.world.walls);
 
       // Re-measure post-movement distance for accurate contact damage
       const postDist = Math.hypot(p.x - e.x, p.y - e.y);
@@ -2309,6 +2329,128 @@ export class ChronoSiegeGame implements IGameInstance {
     ctx.restore();
   }
 
+  /**
+   * Bakes ALL static valley terrain, cobblestone roads, clipped flagstone courtyards,
+   * ferns/rubble, stone fortress walls, and corner towers ONCE per 512x512 chunk.
+   * Eliminates per-frame CanvasPattern churn, ctx.clip(), and dozens of wall strokeRects!
+   */
+  private bakeStaticChunk(ctx: CanvasRenderingContext2D, bounds: VisibleBounds): void {
+    const lowPerf = performanceProfile.getTier() === 'low';
+
+    // 1. Highland Bastion Meadow Plateau & Cliff Skirts
+    const meadowPat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.MEADOW_GRASS[0], SIEGE_TILES.MEADOW_GRASS[1], 1);
+    if (494 >= bounds.minY && 470 <= bounds.maxY) {
+      const cliffSkip = Math.max(0, Math.floor((bounds.minX + 1160) / 32) * 32);
+      const cx0 = -1160 + cliffSkip;
+      const cx1 = Math.min(1160, Math.ceil(bounds.maxX));
+      if (cx1 > cx0) {
+        worldArt.drawTiledWall(ctx, 'siege', cx0, 470, cx1 - cx0, 22, SIEGE_TILES.WALL_BODY, undefined, 32);
+        ctx.fillStyle = 'rgba(4, 10, 8, 0.56)';
+        ctx.fillRect(cx0, 470, cx1 - cx0, 24);
+      }
+    }
+    ctx.fillStyle = 'rgba(4, 10, 8, 0.62)';
+    this.fillClippedRects(ctx, CLIFF_SIDE_SHADOW_RECTS, bounds);
+    ctx.fillStyle = meadowPat ?? '#122217';
+    this.fillClippedRects(ctx, PLATEAU_RECTS, bounds);
+
+    // 2. Cobblestone Valley Roads
+    const cobblePat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.COBBLESTONE[0], SIEGE_TILES.COBBLESTONE[1], 1);
+    ctx.fillStyle = 'rgba(8, 15, 11, 0.65)';
+    this.fillClippedRects(ctx, ROAD_SHADOW_RECTS, bounds);
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.18)';
+    this.fillClippedRects(ctx, ROAD_RIM_RECTS, bounds);
+    ctx.fillStyle = cobblePat ?? '#1d2b22';
+    this.fillClippedRects(ctx, ROAD_COBBLE_RECTS, bounds);
+
+    // 3. Static Outpost Flagstone Courtyards (clipped ONCE during bake — zero per-frame ctx.clip!)
+    const flagstonePat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.FLAGSTONE[0], SIEGE_TILES.FLAGSTONE[1], 1);
+    for (const op of this.world.outposts) {
+      if (
+        op.x + op.radius + 16 < bounds.minX ||
+        op.x - op.radius - 16 > bounds.maxX ||
+        op.y + op.radius + 16 < bounds.minY ||
+        op.y - op.radius - 16 > bounds.maxY
+      ) {
+        continue;
+      }
+      const fx0 = Math.max(op.x - op.radius, Math.floor(bounds.minX));
+      const fy0 = Math.max(op.y - op.radius, Math.floor(bounds.minY));
+      const fx1 = Math.min(op.x + op.radius, Math.ceil(bounds.maxX));
+      const fy1 = Math.min(op.y + op.radius, Math.ceil(bounds.maxY));
+      const fw = fx1 - fx0;
+      const fh = fy1 - fy0;
+      if (fw > 0 && fh > 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(op.x, op.y, op.radius, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = flagstonePat ?? '#1e2924';
+        ctx.fillRect(fx0, fy0, fw, fh);
+        ctx.restore();
+      }
+    }
+
+    // 4. Decorative Valley Ferns & Ruin Rubble (skipped on 'low' tier)
+    if (!lowPerf) {
+      for (const pr of this.world.props) {
+        if (pr.x + 18 < bounds.minX || pr.x - 18 > bounds.maxX || pr.y + 18 < bounds.minY || pr.y - 18 > bounds.maxY) {
+          continue;
+        }
+        const tile = pr.kind === 'rubble' ? SIEGE_TILES.STONE_RUBBLE : SIEGE_TILES.FERN_CLUSTER;
+        worldArt.drawTile(ctx, 'siege', tile[0], tile[1], pr.x - 16, pr.y - 16, 32, 32);
+      }
+    }
+
+    // 5. Static Fortress Walls & Corner Towers (baked once — zero per-frame CanvasPattern!)
+    for (const w of this.world.walls) {
+      if (w.x + w.w + 8 < bounds.minX || w.x - 8 > bounds.maxX || w.y + w.h + 8 < bounds.minY || w.y - 8 > bounds.maxY) {
+        continue;
+      }
+      const leftSkip = Math.max(0, Math.floor((bounds.minX - w.x) / 32) * 32);
+      const topSkip = Math.max(0, Math.floor((bounds.minY - w.y) / 32) * 32);
+      const wx0 = w.x + leftSkip;
+      const wy0 = w.y + topSkip;
+      const wx1 = Math.min(w.x + w.w, Math.ceil(bounds.maxX));
+      const wy1 = Math.min(w.y + w.h, Math.ceil(bounds.maxY));
+      const ww = wx1 - wx0;
+      const wh = wy1 - wy0;
+      if (ww <= 0 || wh <= 0) continue;
+
+      ctx.fillStyle = 'rgba(5, 10, 8, 0.58)';
+      ctx.fillRect(wx0 + 4, wy0 + 6, ww, wh);
+
+      const drewWall = worldArt.drawTiledWall(
+        ctx,
+        'siege',
+        wx0,
+        wy0,
+        ww,
+        wh,
+        SIEGE_TILES.WALL_BODY,
+        topSkip === 0 ? SIEGE_TILES.WALL_CAP : undefined,
+        32
+      );
+      if (!drewWall) {
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(wx0, wy0, ww, wh);
+      }
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(wx0 + 0.5, wy0 + 0.5, ww - 1, wh - 1);
+    }
+
+    for (const ct of this.world.cornerTowers) {
+      if (ct.x + ct.size < bounds.minX || ct.x > bounds.maxX || ct.y + ct.size < bounds.minY || ct.y > bounds.maxY) {
+        continue;
+      }
+      worldArt.drawTile(ctx, 'siege', SIEGE_TILES.TOWER_CAP[0], SIEGE_TILES.TOWER_CAP[1], ct.x, ct.y, ct.size, ct.size);
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.78)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(ct.x + 0.5, ct.y + 0.5, ct.size - 1, ct.size - 1);
+    }
+  }
+
   private render(nowSec: number, renderAlpha = 1): void {
     const ctx = this.gctx.ctx;
     const lowPerf = performanceProfile.getTier() === 'low';
@@ -2329,34 +2471,15 @@ export class ChronoSiegeGame implements IGameInstance {
     bounds.minY = rawBounds.minY;
     bounds.maxY = rawBounds.maxY;
 
-    // 1. Highland Bastion Meadow Plateau (strictly viewport-clipped for lean mobile fill-rate)
-    const meadowPat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.MEADOW_GRASS[0], SIEGE_TILES.MEADOW_GRASS[1], 1);
-    if (494 >= bounds.minY && 470 <= bounds.maxY) {
-      const cliffSkip = Math.max(0, Math.floor((bounds.minX + 1160) / 32) * 32);
-      const cx0 = -1160 + cliffSkip;
-      const cx1 = Math.min(1160, Math.ceil(bounds.maxX));
-      if (cx1 > cx0) {
-        worldArt.drawTiledWall(ctx, 'siege', cx0, 470, cx1 - cx0, 22, SIEGE_TILES.WALL_BODY, undefined, 32);
-        ctx.fillStyle = 'rgba(4, 10, 8, 0.56)';
-        ctx.fillRect(cx0, 470, cx1 - cx0, 24);
-      }
+    if (!this.staticAtlasBaked && worldArt.isAtlasReady('siege')) {
+      this.staticChunks.clear();
+      this.staticAtlasBaked = true;
     }
-    ctx.fillStyle = 'rgba(4, 10, 8, 0.62)';
-    this.fillClippedRects(ctx, CLIFF_SIDE_SHADOW_RECTS, bounds);
-    ctx.fillStyle = meadowPat ?? '#122217';
-    this.fillClippedRects(ctx, PLATEAU_RECTS, bounds);
 
-    // 2. Pixel-Art Cobblestone Valley Roads (strictly viewport-clipped)
-    const cobblePat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.COBBLESTONE[0], SIEGE_TILES.COBBLESTONE[1], 1);
-    ctx.fillStyle = 'rgba(8, 15, 11, 0.65)';
-    this.fillClippedRects(ctx, ROAD_SHADOW_RECTS, bounds);
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.18)';
-    this.fillClippedRects(ctx, ROAD_RIM_RECTS, bounds);
-    ctx.fillStyle = cobblePat ?? '#1d2b22';
-    this.fillClippedRects(ctx, ROAD_COBBLE_RECTS, bounds);
+    // 1-4 & 8. Pre-Baked Static World Chunks (2-4 fast drawImage blits — zero per-frame CanvasPattern or ctx.clip!)
+    this.staticChunks.drawVisible(ctx, bounds, (octx, cb) => this.bakeStaticChunk(octx, cb));
 
-    // 3. Outpost Flagstone Courtyards & Sanctuaries (frustum culled & viewport-clipped)
-    const flagstonePat = worldArt.getPattern(ctx, 'siege', SIEGE_TILES.FLAGSTONE[0], SIEGE_TILES.FLAGSTONE[1], 1);
+    // Dynamic Outpost Liberation Ring (flat stroke, zero ctx.clip & zero dashed arc on 'low' tier)
     for (const op of this.world.outposts) {
       if (
         op.x + op.radius + 16 < bounds.minX ||
@@ -2366,44 +2489,15 @@ export class ChronoSiegeGame implements IGameInstance {
       ) {
         continue;
       }
-
-      const fx0 = Math.max(op.x - op.radius, Math.floor(bounds.minX));
-      const fy0 = Math.max(op.y - op.radius, Math.floor(bounds.minY));
-      const fx1 = Math.min(op.x + op.radius, Math.ceil(bounds.maxX));
-      const fy1 = Math.min(op.y + op.radius, Math.ceil(bounds.maxY));
-      const fw = fx1 - fx0;
-      const fh = fy1 - fy0;
-
-      ctx.save();
       ctx.beginPath();
       ctx.arc(op.x, op.y, op.radius, 0, Math.PI * 2);
-      if (fw > 0 && fh > 0) {
-        ctx.save();
-        ctx.clip();
-        ctx.fillStyle = flagstonePat ?? '#1e2924';
-        ctx.fillRect(fx0, fy0, fw, fh);
-        ctx.fillStyle = op.liberated ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.08)';
-        ctx.fillRect(fx0, fy0, fw, fh);
-        ctx.restore();
-      }
-
+      ctx.fillStyle = op.liberated ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.08)';
+      ctx.fill();
       ctx.strokeStyle = op.liberated ? 'rgba(52, 211, 153, 0.72)' : 'rgba(245, 158, 11, 0.48)';
       ctx.lineWidth = 3;
-      ctx.setLineDash([12, 8]);
+      if (!lowPerf) ctx.setLineDash([12, 8]);
       ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-    }
-
-    // 4. Decorative Valley Ferns & Ruin Rubble (frustum culled; skipped on 'low' tier)
-    if (!lowPerf) {
-      for (const pr of this.world.props) {
-        if (pr.x + 18 < bounds.minX || pr.x - 18 > bounds.maxX || pr.y + 18 < bounds.minY || pr.y - 18 > bounds.maxY) {
-          continue;
-        }
-        const tile = pr.kind === 'rubble' ? SIEGE_TILES.STONE_RUBBLE : SIEGE_TILES.FERN_CLUSTER;
-        worldArt.drawTile(ctx, 'siege', tile[0], tile[1], pr.x - 16, pr.y - 16, 32, 32);
-      }
+      if (!lowPerf) ctx.setLineDash([]);
     }
 
     // 5. Armed Spike Traps (pixel-art sprite + status ring)
@@ -2516,69 +2610,7 @@ export class ChronoSiegeGame implements IGameInstance {
       drawPixelCrate(ctx, cr.x, cr.y, cr.hitFlash > 0);
     }
 
-    // 8. Pixel-Art Stone Fortress Walls, Corner Tower Caps & Siege Banners (tightly viewport-clipped & frustum culled)
-    for (const w of this.world.walls) {
-      if (w.x + w.w < bounds.minX || w.x > bounds.maxX || w.y + w.h < bounds.minY || w.y > bounds.maxY) {
-        continue;
-      }
-      // Tile-aligned clipping prevents brick texture swimming while avoiding off-screen wall rasterization
-      const leftSkip = Math.max(0, Math.floor((bounds.minX - w.x) / 32) * 32);
-      const topSkip = Math.max(0, Math.floor((bounds.minY - w.y) / 32) * 32);
-      const wx0 = w.x + leftSkip;
-      const wy0 = w.y + topSkip;
-      const wx1 = Math.min(w.x + w.w, Math.ceil(bounds.maxX));
-      const wy1 = Math.min(w.y + w.h, Math.ceil(bounds.maxY));
-      const ww = wx1 - wx0;
-      const wh = wy1 - wy0;
-      if (ww <= 0 || wh <= 0) continue;
-
-      ctx.fillStyle = 'rgba(5, 10, 8, 0.58)';
-      ctx.fillRect(wx0 + 4, wy0 + 6, ww, wh);
-
-      const drewWall = worldArt.drawTiledWall(
-        ctx,
-        'siege',
-        wx0,
-        wy0,
-        ww,
-        wh,
-        SIEGE_TILES.WALL_BODY,
-        topSkip === 0 ? SIEGE_TILES.WALL_CAP : undefined,
-        32
-      );
-      if (!drewWall) {
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(wx0, wy0, ww, wh);
-      }
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(wx0 + 0.5, wy0 + 0.5, ww - 1, wh - 1);
-    }
-
-    for (const ct of this.world.cornerTowers) {
-      if (
-        ct.x + ct.size < bounds.minX ||
-        ct.x > bounds.maxX ||
-        ct.y + ct.size < bounds.minY ||
-        ct.y > bounds.maxY
-      ) {
-        continue;
-      }
-      worldArt.drawTile(
-        ctx,
-        'siege',
-        SIEGE_TILES.TOWER_CAP[0],
-        SIEGE_TILES.TOWER_CAP[1],
-        ct.x,
-        ct.y,
-        ct.size,
-        ct.size
-      );
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.78)';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(ct.x + 0.5, ct.y + 0.5, ct.size - 1, ct.size - 1);
-    }
-
+    // 8. Siege Outpost Banners (walls & corner towers are pre-baked inside StaticChunkCache!)
     for (const bn of this.world.banners) {
       if (bn.x + 24 < bounds.minX || bn.x - 24 > bounds.maxX || bn.y + 24 < bounds.minY || bn.y - 24 > bounds.maxY) {
         continue;
@@ -2664,9 +2696,7 @@ export class ChronoSiegeGame implements IGameInstance {
         ? pRy + this.player.aimY * 20
         : b.prevY + (b.y - b.prevY) * renderAlpha;
 
-    const yankTightBounds = this.getTightVisibleBounds(this.tightBoundsScratch, renderAlpha);
-    const yankCritReady = this.hasYankCritLineup(pRx, pRy, bRx, bRy, yankTightBounds);
-    this.syncYankButton(yankCritReady);
+    const yankCritReady = this.yankCritReady;
 
     if (b.state !== 'LOADED') {
       ctx.save();
@@ -2843,9 +2873,9 @@ export class ChronoSiegeGame implements IGameInstance {
       }
     }
 
-    // 14. Outpost Nameplate Banners (rendered ABOVE walls & canopies, positioned cleanly above north ramparts)
+    // 14. Outpost Nameplate Banners (rendered ABOVE walls & canopies, zero per-frame measureText)
     ctx.save();
-    ctx.font = '900 13.5px Cinzel, serif';
+    ctx.font = '900 13px Cinzel, serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const op of this.world.outposts) {
@@ -2859,16 +2889,13 @@ export class ChronoSiegeGame implements IGameInstance {
         continue;
       }
       const label = op.liberated ? `${op.name} — LIBERATED` : `${op.name} OUTPOST`;
-      const tw = ctx.measureText(label).width;
-      const pw = tw + 22;
+      const pw = Math.round(label.length * 8.6 + 22);
       const ph = 24;
       ctx.fillStyle = 'rgba(6, 13, 10, 0.84)';
+      ctx.fillRect(Math.round(op.x - pw * 0.5), Math.round(labelY - ph * 0.5), pw, ph);
       ctx.strokeStyle = op.liberated ? 'rgba(52, 211, 153, 0.78)' : 'rgba(251, 191, 36, 0.65)';
       ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.roundRect(op.x - pw * 0.5, labelY - ph * 0.5, pw, ph, 7);
-      ctx.fill();
-      ctx.stroke();
+      ctx.strokeRect(Math.round(op.x - pw * 0.5), Math.round(labelY - ph * 0.5), pw, ph);
       ctx.fillStyle = op.liberated ? '#6ee7b7' : '#fde68a';
       ctx.fillText(label, op.x, labelY + 0.5);
     }
@@ -2883,7 +2910,14 @@ export class ChronoSiegeGame implements IGameInstance {
     this.screenPulse.render(ctx, this.viewW, this.viewH);
 
     const radarInterval = performanceProfile.getMinimapInterval();
-    if (this.minimapDirty || this.minimapFrameCount === 0 || this.minimapFrameCount % radarInterval === 0) {
+    if (
+      this.minimapDirty ||
+      this.minimapFrameCount === 0 ||
+      (this.minimapFrameCount % radarInterval === 0 &&
+        (Math.abs(this.player.x - this.lastMiniPx) > 6 || Math.abs(this.player.y - this.lastMiniPy) > 6))
+    ) {
+      this.lastMiniPx = this.player.x;
+      this.lastMiniPy = this.player.y;
       this.drawValleyRadar();
       this.minimapDirty = false;
     }
@@ -2966,6 +3000,7 @@ export class ChronoSiegeGame implements IGameInstance {
   }
 
   public refreshSettings(): void {
+    this.staticChunks.clear();
     this.syncControlsLegend();
     if (this.touchMounted && this.mountedMoveStyle !== settingsStore.getMobileControlStyle()) {
       this.ensureTouchControlsMounted();
@@ -2991,6 +3026,7 @@ export class ChronoSiegeGame implements IGameInstance {
     this.mountedMoveStyle = null;
     this.gctx.setTouchControlsVisible(false);
     this.loop.stop();
+    this.staticChunks.clear();
     this.input.destroy();
     this.gctx.hudRoot.innerHTML = '';
     this.gctx.touchRoot.innerHTML = '';

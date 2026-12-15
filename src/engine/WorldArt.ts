@@ -1,9 +1,11 @@
 /**
- * Lazy-Loaded Pixel-Art World Background & Tile Atlas Renderer for AetherEngine.
- * Loads ONLY the 4 PNGs for the active game via loadTheme(theme) (zero wasted VRAM),
- * caches integer pre-scaled parallax layers cropped strictly to the visible viewport,
- * skips near parallax layer on 'low' tier, and uses WeakMap-cached CanvasPatterns for
- * zero per-frame allocations at 60 FPS on low-to-mid mobile devices.
+ * Lazy-Loaded Pixel-Art World Background & Tile Atlas Renderer for AetherEngine (v1.6.0).
+ * - Loads ONLY the 4 PNGs for the active game via loadTheme(theme) (zero wasted VRAM).
+ * - Blits parallax layers directly from the tiny 320x180 HTMLImageElements (eliminating
+ *   multi-megabyte offscreen scaled parallax canvases that hurt Android WebView VRAM).
+ * - Renders ONLY 1 opaque far parallax layer on 'low' (Performance) tier (2 on 'balanced',
+ *   3 on 'high'), cutting full-screen mobile background fill-rate by 66%.
+ * - Provides single-atlas drawTile() and cached CanvasPatterns for static chunk baking.
  */
 
 import { performanceProfile } from './PerformanceProfile';
@@ -104,8 +106,6 @@ const PARALLAX_DRIFT_SPEEDS: Record<WorldTheme, readonly [number, number, number
   siege: [0.6, 1.8, 3.4],
 };
 
-const MAX_PREBAKED_PARALLAX_SCALE = 7;
-
 class WorldArtManager {
   public static readonly TILE_SIZE = 32;
   public static readonly PARALLAX_W = 320;
@@ -126,9 +126,6 @@ class WorldArtManager {
     runeslinger: null,
   };
 
-  private scaledParallaxCache = new Map<string, HTMLCanvasElement>();
-  private scaledParallaxScaleByTheme: Partial<Record<WorldTheme, number>> = {};
-
   private tileCanvasCache = new Map<string, HTMLCanvasElement>();
   private patternCache = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasPattern>>();
 
@@ -136,9 +133,6 @@ class WorldArtManager {
   private settledThemes = new Set<WorldTheme>();
   private loadedCount = 0;
   private generation = 0;
-
-  // Intentionally lazy: NO eager preloadAll() in constructor.
-  // Each standalone game page calls worldArt.loadTheme(theme) for its 4 PNGs only.
 
   private loadImage(
     url: string,
@@ -197,9 +191,6 @@ class WorldArtManager {
     return promise;
   }
 
-  /**
-   * Resolves once all themes requested via loadTheme() have finished loading (or errored gracefully).
-   */
   public whenReady(): Promise<void> {
     if (this.themePromises.size === 0) return Promise.resolve();
     return Promise.all(this.themePromises.values()).then(() => undefined);
@@ -218,18 +209,11 @@ class WorldArtManager {
   }
 
   /**
-   * Releases all loaded images, offscreen scaled parallax caches, tile canvases, and CanvasPatterns
-   * so unused game textures occupy 0 bytes of mobile VRAM after leaving a game.
+   * Releases all loaded images, offscreen tile canvases, and CanvasPatterns so unused
+   * game textures occupy 0 bytes of mobile VRAM after leaving a game.
    */
   public unloadAll(): void {
     this.generation++;
-
-    for (const c of this.scaledParallaxCache.values()) {
-      c.width = 0;
-      c.height = 0;
-    }
-    this.scaledParallaxCache.clear();
-    this.scaledParallaxScaleByTheme = {};
 
     for (const c of this.tileCanvasCache.values()) {
       c.width = 0;
@@ -251,53 +235,11 @@ class WorldArtManager {
     this.loadedCount = 0;
   }
 
-  private getPreScaledParallaxLayer(
-    theme: WorldTheme,
-    layerIndex: number,
-    img: HTMLImageElement,
-    srcW: number,
-    srcH: number,
-    scale: number
-  ): HTMLCanvasElement | null {
-    if (scale > MAX_PREBAKED_PARALLAX_SCALE || typeof document === 'undefined') {
-      return null;
-    }
-
-    // Evict stale scales for this theme whenever viewport height crosses a scale boundary
-    const prevScale = this.scaledParallaxScaleByTheme[theme];
-    if (prevScale !== undefined && prevScale !== scale) {
-      for (let i = 0; i < 3; i++) {
-        const oldKey = `${theme}:${i}:${prevScale}`;
-        const oldCanvas = this.scaledParallaxCache.get(oldKey);
-        if (oldCanvas) {
-          oldCanvas.width = 0;
-          oldCanvas.height = 0;
-          this.scaledParallaxCache.delete(oldKey);
-        }
-      }
-    }
-    this.scaledParallaxScaleByTheme[theme] = scale;
-
-    const key = `${theme}:${layerIndex}:${scale}`;
-    let cached = this.scaledParallaxCache.get(key);
-    if (cached) return cached;
-
-    cached = document.createElement('canvas');
-    cached.width = srcW * scale;
-    cached.height = srcH * scale;
-    const octx = cached.getContext('2d');
-    if (!octx) return null;
-    octx.imageSmoothingEnabled = false;
-    octx.drawImage(img, 0, 0, srcW, srcH, 0, 0, cached.width, cached.height);
-    this.scaledParallaxCache.set(key, cached);
-    return cached;
-  }
-
   /**
-   * Renders the multi-layer seamless horizontal pixel-art parallax backdrop for a realm.
-   * Blits 1:1 native pixels from cached integer pre-scaled offscreen canvases, crops strictly
-   * to the visible viewport rect (0..viewW, 0..viewH) for zero off-screen rasterization, and
-   * respects performanceProfile.getParallaxLayerCount() (2 layers on 'low', 3 on 'balanced'/'high').
+   * Renders the seamless horizontal pixel-art parallax backdrop directly from the tiny
+   * 320x180 HTMLImageElements (zero offscreen parallax canvas bloat), cropped strictly
+   * to the visible viewport rect.
+   * Respects performanceProfile.getParallaxLayerCount(): 1 on 'low', 2 on 'balanced', 3 on 'high'.
    */
   public drawScalingParallax(
     ctx: CanvasRenderingContext2D,
@@ -315,13 +257,10 @@ class WorldArtManager {
     const srcW = farImg.naturalWidth || WorldArtManager.PARALLAX_W;
     const srcH = farImg.naturalHeight || WorldArtManager.PARALLAX_H;
 
-    let scale = Math.max(1, Math.ceil(viewH / srcH));
-    if (scale * srcH < viewH + 24) {
-      scale += 1;
-    }
-
-    const drawW = srcW * scale;
-    const drawH = srcH * scale;
+    // Exact height-fitting scale with gentle vertical parallax slack
+    const scale = Math.max(1, (viewH + 18) / srcH);
+    const drawW = Math.ceil(srcW * scale);
+    const drawH = Math.ceil(srcH * scale);
     const slackY = Math.max(0, drawH - viewH);
     const halfSlackY = slackY * 0.5;
     const drifts = PARALLAX_DRIFT_SPEEDS[theme];
@@ -350,29 +289,21 @@ class WorldArtManager {
         drawY = Math.floor(clampedY);
       }
 
-      const cropSrcY = -drawY;
-      const visH = Math.min(clampedViewH, drawH - cropSrcY);
+      const cropSrcY = (-drawY / drawH) * srcH;
+      const visH = Math.min(clampedViewH, drawH + drawY);
       if (visH <= 0) continue;
+      const cropSrcH = (visH / drawH) * srcH;
 
-      const preScaled = this.getPreScaledParallaxLayer(theme, i, img, srcW, srcH, scale);
-
-      if (preScaled) {
-        // 1:1 pixel blit cropped strictly to (0..clampedViewW, 0..visH) — zero off-screen overdraw
-        for (let x = startX; x < clampedViewW; x += drawW) {
-          const clipLeft = x < 0 ? -x : 0;
-          const destX = x + clipLeft;
-          const clipRight = Math.min(drawW, clampedViewW - x);
-          const visW = clipRight - clipLeft;
-          if (visW <= 0) continue;
-          ctx.drawImage(preScaled, clipLeft, cropSrcY, visW, visH, destX, 0, visW, visH);
-        }
-      } else {
-        // High-scale (>7x, e.g. 4K desktop) fallback with vertical source cropping
-        const sy = cropSrcY / scale;
-        const sh = visH / scale;
-        for (let x = startX; x < clampedViewW; x += drawW) {
-          ctx.drawImage(img, 0, sy, srcW, sh, x, 0, drawW, visH);
-        }
+      // Direct single-texture nearest-neighbor blit cropped horizontally to [0..clampedViewW]
+      for (let x = startX; x < clampedViewW; x += drawW) {
+        const clipLeft = x < 0 ? -x : 0;
+        const destX = x + clipLeft;
+        const clipRight = Math.min(drawW, clampedViewW - x);
+        const visW = clipRight - clipLeft;
+        if (visW <= 0) continue;
+        const sx = (clipLeft / drawW) * srcW;
+        const sw = (visW / drawW) * srcW;
+        ctx.drawImage(img, sx, cropSrcY, sw, cropSrcH, destX, 0, visW, visH);
       }
     }
 
@@ -381,7 +312,6 @@ class WorldArtManager {
 
   /**
    * Draws a single 32x32 pixel-art tile from one of the three world atlases with nearest-neighbor filtering.
-   * Avoids redundant imageSmoothingEnabled toggles when already disabled.
    */
   public drawTile(
     ctx: CanvasRenderingContext2D,
@@ -414,7 +344,7 @@ class WorldArtManager {
 
   /**
    * Returns a cached CanvasPattern baked from a single 32x32 tile at the given pixel scale.
-   * Zero per-frame canvas or pattern allocations — safe to call every frame in 60 FPS loops.
+   * Used primarily inside one-time static chunk/island baking so gameplay frames avoid pattern churn.
    */
   public getPattern(
     ctx: CanvasRenderingContext2D,
@@ -459,8 +389,7 @@ class WorldArtManager {
 
   /**
    * Draws a crisp nearest-neighbor pixel-art tiled wall filling exact rect bounds (x, y, w, h)
-   * with an optional beveled top-cap row along the top edge. Uses exact integer translate
-   * undo (zero nested ctx.save/restore churn) and cached CanvasPatterns.
+   * with an optional beveled top-cap row along the top edge.
    */
   public drawTiledWall(
     ctx: CanvasRenderingContext2D,
@@ -516,7 +445,7 @@ class WorldArtManager {
       return true;
     }
 
-    // Fallback clipped tile blit if createPattern is unavailable
+    // Fallback direct tile blit
     const tileSize = WorldArtManager.TILE_SIZE;
     ctx.save();
     ctx.beginPath();

@@ -28,6 +28,7 @@ import { performanceProfile } from '../../engine/PerformanceProfile';
 import { hasLineOfSight, movePlatformerBody, segmentIntersectsRect } from '../../engine/Physics';
 import { isMobilePlatform } from '../../engine/Platform';
 import { drawCitadelEnemy, drawSeraphina } from '../../engine/SpriteRenderer';
+import { StaticChunkCache } from '../../engine/StaticChunkCache';
 import type { GameContext, GameMetadata, IGameInstance, Platform, Rect } from '../../engine/types';
 import { CITADEL_TILES, worldArt } from '../../engine/WorldArt';
 import { formatDurationMs } from '../../firebase/LeaderboardService';
@@ -217,6 +218,11 @@ export class AetherClockGame implements IGameInstance {
     scaleY: 1,
   };
   private smelterHeatGrad: CanvasGradient | null = null;
+  private staticChunks = new StaticChunkCache(512, 8);
+  private staticAtlasBaked = false;
+  private phaseGates: Platform[] = [];
+  private lastMiniPx = -99999;
+  private lastMiniPy = -99999;
   private lastHpPct = -1;
   private lastAmmoPct = -1;
   private lastTimerStr = '';
@@ -294,7 +300,8 @@ export class AetherClockGame implements IGameInstance {
     this.input = new InputManager(context.canvas);
     this.loop = new GameLoop(
       (dt) => this.step(dt),
-      (nowSec, renderAlpha) => this.render(nowSec, renderAlpha)
+      (nowSec, renderAlpha) => this.render(nowSec, renderAlpha),
+      (wallDt) => this.wallTick(wallDt)
     );
     this.mountHud();
     this.setupInputs();
@@ -697,6 +704,7 @@ export class AetherClockGame implements IGameInstance {
     ];
 
     this.solidWalls = platforms.filter((pl) => pl.type !== 'oneway');
+    this.phaseGates = platforms.filter((pl) => pl.type === 'phaseGate');
 
     const signposts = [
       { x: 265, y: 112, text: 'FOUNDRY (HYPER-DASH) ➔', color: '#38bdf8' },
@@ -728,6 +736,10 @@ export class AetherClockGame implements IGameInstance {
     this.lastTimerDanger = null;
     this.minimapFrame = 0;
     this.minimapDirty = true;
+    this.lastMiniPx = -99999;
+    this.lastMiniPy = -99999;
+    this.staticChunks.clear();
+    this.staticAtlasBaked = false;
     this.fx.clear();
     this.ghosts.clear();
     this.orbs.clear();
@@ -1178,20 +1190,11 @@ export class AetherClockGame implements IGameInstance {
     });
   }
 
-  private step(dt: number): void {
-    if (this.victorySlowMo) {
-      this.player.prevX = this.player.x;
-      this.player.prevY = this.player.y;
-      this.fx.update(dt);
-      this.ghosts.update(dt);
-      this.screenPulse.update(dt);
-      this.camera.follow(this.player.x, this.player.y - 20, 0, 0, 0, dt, 5.0);
-      return;
-    }
-    if (!this.started || this.over) return;
-
-    this.totalRunElapsed += dt;
-    this.timeLeft = Math.max(0, this.timeLeft - dt);
+  /** True wall-clock timer update so the 120s countdown & speedrun clock stay 100% accurate at any FPS. */
+  private wallTick(wallDt: number): void {
+    if (!this.started || this.over || this.victorySlowMo) return;
+    this.totalRunElapsed += wallDt;
+    this.timeLeft = Math.max(0, this.timeLeft - wallDt);
     const timerStr = `${this.timeLeft.toFixed(1)}s`;
     if (timerStr !== this.lastTimerStr) {
       this.lastTimerStr = timerStr;
@@ -1204,8 +1207,20 @@ export class AetherClockGame implements IGameInstance {
     }
     if (this.timeLeft <= 0) {
       this.triggerLoopCollapse('TIME');
+    }
+  }
+
+  private step(dt: number): void {
+    if (this.victorySlowMo) {
+      this.player.prevX = this.player.x;
+      this.player.prevY = this.player.y;
+      this.fx.update(dt);
+      this.ghosts.update(dt);
+      this.screenPulse.update(dt);
+      this.camera.follow(this.player.x, this.player.y - 20, 0, 0, 0, dt, 5.0);
       return;
     }
+    if (!this.started || this.over) return;
 
     const p = this.player;
     p.prevX = p.x;
@@ -1372,8 +1387,10 @@ export class AetherClockGame implements IGameInstance {
     // Update magnetic pickup orbs
     this.orbs.update(dt, p.x, p.y, 145, 26, this.onCollectOrb);
 
-    // Resolve Desktop Manual Aim OR Mobile Aim-Assist + Right Stick Cadence Fire
-    this.updateAimVector(false);
+    // Resolve Desktop Manual Aim OR Mobile Aim-Assist (20Hz scan cadence on touch) + Right Stick Fire
+    if (this.input.mouse.active || this.input.touch.aiming || this.simTick % 3 === 0) {
+      this.updateAimVector(false);
+    }
     if (this.input.touch.aiming) {
       this.touchAimWasDragged = true;
       this.touchAimHoldTime += dt;
@@ -1806,21 +1823,16 @@ export class AetherClockGame implements IGameInstance {
     wing.style.padding = compact ? '3px 11px' : '4px 14px';
   }
 
-  private renderRoomDecor(
+  /**
+   * Bakes ALL static citadel geometry intersecting a 512x512 world chunk ONCE into an offscreen
+   * bitmap: room glazes, recessed brick pilasters, arches, banners, stained glass, smelter pit
+   * stonework, diegetic signposts, and static stone/foundry/brass-grate platforms.
+   */
+  private bakeStaticChunk(
     ctx: CanvasRenderingContext2D,
-    rm: Room,
-    bounds: { minX: number; maxX: number; minY: number; maxY: number },
-    nowSec: number,
-    isLowTier: boolean
+    bounds: { minX: number; maxX: number; minY: number; maxY: number }
   ): void {
-    const visLeft = Math.max(rm.x, bounds.minX);
-    const visRight = Math.min(rm.x + rm.w, bounds.maxX);
-    const visTop = Math.max(rm.y, bounds.minY);
-    const visBottom = Math.min(rm.y + rm.h, bounds.maxY);
-    const visW = visRight - visLeft;
-    const visH = visBottom - visTop;
-    if (visW <= 0 || visH <= 0) return;
-
+    const isLowTier = performanceProfile.getTier() === 'low';
     const interiorPat = worldArt.getPattern(
       ctx,
       'citadel',
@@ -1829,287 +1841,148 @@ export class AetherClockGame implements IGameInstance {
       1
     );
 
-    // Translucent wing atmospheric glaze clipped strictly to visible bounds so the 3-layer
-    // scaling gothic cathedral parallax shines cleanly through with zero off-screen fill-rate waste.
-    ctx.fillStyle = rm.tint;
-    ctx.fillRect(visLeft, visTop, visW, visH);
-
-    // Underground Sunken Crypt keeps subtle recessed brick texture across the visible back wall
-    if (rm.decor === 'crypt' && interiorPat) {
-      ctx.globalAlpha = 0.28;
-      ctx.fillStyle = interiorPat;
-      ctx.fillRect(visLeft, visTop, visW, visH);
-      ctx.globalAlpha = 1;
-    }
-
-    // Recessed brick upper architrave frieze + visible narrow vertical gothic pilasters
-    const friezeVisible = rm.y + 31 >= bounds.minY && rm.y <= bounds.maxY;
-    const pilTop = Math.max(rm.y + 28, bounds.minY);
-    const pilBottom = Math.min(rm.y + rm.h, bounds.maxY);
-    const pilH = pilBottom - pilTop;
-
-    if (interiorPat) {
-      ctx.fillStyle = interiorPat;
-      ctx.globalAlpha = 0.72;
-      if (friezeVisible) {
-        ctx.fillRect(visLeft, rm.y, visW, 28);
-      }
-      if (pilH > 0) {
-        const firstPilIdx = Math.max(0, Math.floor((bounds.minX - (rm.x + 144) - 32) / 160));
-        const maxPilX = Math.min(rm.x + rm.w - 32, bounds.maxX);
-        for (let k = firstPilIdx; ; k++) {
-          const px = rm.x + 144 + k * 160;
-          if (px >= maxPilX) break;
-          if (px + 32 < bounds.minX) continue;
-          ctx.fillRect(px, pilTop, 32, pilH);
-        }
-      }
-      ctx.globalAlpha = 1;
-    } else if (friezeVisible) {
-      ctx.fillStyle = 'rgba(16, 13, 28, 0.55)';
-      ctx.fillRect(visLeft, rm.y, visW, 28);
-    }
-
-    if (friezeVisible) {
-      ctx.fillStyle = 'rgba(8, 6, 16, 0.45)';
-      ctx.fillRect(visLeft, rm.y + 28, visW, 3);
-    }
-
-    // Strictly frustum-culled gothic bays & grounded pilaster props
-    const firstBay = Math.max(0, Math.floor((bounds.minX - (rm.x + 80) - 96) / 160));
-    const maxBayX = Math.min(rm.x + rm.w - 60, bounds.maxX + 96);
-    const showHighDecor = !isLowTier;
-    const isTallRoom = rm.h > 480;
-    const torchY0 = isTallRoom ? rm.y + 158 : Math.min(rm.y + rm.h - 74, rm.y + 158);
-    const torchY1 = isTallRoom ? Math.round(rm.y + rm.h * 0.52) : -99999;
-    const torchY2 = isTallRoom ? rm.y + rm.h - 148 : -99999;
-    const torchCount = isTallRoom ? 3 : 1;
-
-    for (let bayIdx = firstBay; ; bayIdx++) {
-      const ax = rm.x + 80 + bayIdx * 160;
-      if (ax >= maxBayX) break;
-      if (ax + 96 < bounds.minX) continue;
-
-      // Decorative vault arch ribs skipped on 'low' performance tier to save stroke tessellation
-      if (showHighDecor) {
-        ctx.strokeStyle = 'rgba(186, 178, 224, 0.13)';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.moveTo(ax - 64, rm.y + rm.h);
-        ctx.lineTo(ax - 64, rm.y + 94);
-        ctx.arc(ax, rm.y + 94, 64, Math.PI, 0);
-        ctx.lineTo(ax + 64, rm.y + rm.h);
-        ctx.stroke();
-      }
-
-      // Grounded architectural props mounted on the 32px stone pilaster at pilasterX = ax + 64
-      const pilasterX = ax + 64;
-      if (pilasterX + 32 <= rm.x + rm.w - 8 && pilasterX <= bounds.maxX && pilasterX + 32 >= bounds.minX) {
-        if (showHighDecor) {
-          if (rm.y + 110 >= bounds.minY && rm.y + 78 <= bounds.maxY) {
-            worldArt.drawTile(
-              ctx,
-              'citadel',
-              CITADEL_TILES.PILLAR_TRIM[0],
-              CITADEL_TILES.PILLAR_TRIM[1],
-              pilasterX,
-              rm.y + 78,
-              32,
-              32
-            );
-          }
-
-          if (
-            (rm.decor === 'nave' || rm.decor === 'belfry' || rm.decor === 'foundry' || rm.decor === 'observatory') &&
-            bayIdx % 2 === 0 &&
-            rm.y + 150 >= bounds.minY &&
-            rm.y + 112 <= bounds.maxY
-          ) {
-            worldArt.drawTile(
-              ctx,
-              'citadel',
-              CITADEL_TILES.WALL_BANNER[0],
-              CITADEL_TILES.WALL_BANNER[1],
-              pilasterX,
-              rm.y + 112,
-              32,
-              38
-            );
-          }
-        }
-
-        // Animated wall torch sconces (always kept crisp, vertically frustum-culled)
-        for (let ti = 0; ti < torchCount; ti++) {
-          const torchY = ti === 0 ? torchY0 : ti === 1 ? torchY1 : torchY2;
-          if (torchY <= rm.y + 68 || torchY >= rm.y + rm.h - 38) continue;
-          if (torchY + 36 < bounds.minY || torchY - 30 > bounds.maxY) continue;
-          const seed = bayIdx + ti * 3;
-          const flicker = Math.sin(nowSec * 11 + seed * 2.1) * 3;
-          const torchTile =
-            Math.floor(nowSec * 6.5 + seed) % 2 === 0 ? CITADEL_TILES.TORCH_A : CITADEL_TILES.TORCH_B;
-          ctx.fillStyle = rm.decor === 'crypt' ? 'rgba(192, 132, 252, 0.14)' : 'rgba(251, 146, 60, 0.16)';
-          ctx.beginPath();
-          ctx.arc(pilasterX + 16, torchY + 8, 28 + flicker, 0, Math.PI * 2);
-          ctx.fill();
-          worldArt.drawTile(ctx, 'citadel', torchTile[0], torchTile[1], pilasterX, torchY, 32, 32);
-        }
-      }
-
-      // Stained-glass lancet alcoves in Sunken Crypt bays
-      if (
-        showHighDecor &&
-        rm.decor === 'crypt' &&
-        bayIdx % 2 === 0 &&
-        rm.y + 92 >= bounds.minY &&
-        rm.y + 44 <= bounds.maxY
-      ) {
-        ctx.globalAlpha = 0.58;
-        worldArt.drawTile(
-          ctx,
-          'citadel',
-          CITADEL_TILES.STAINED_GLASS[0],
-          CITADEL_TILES.STAINED_GLASS[1],
-          ax - 24,
-          rm.y + 44,
-          48,
-          48
-        );
-        ctx.globalAlpha = 1;
-      }
-    }
-
-    if (friezeVisible) {
-      ctx.font = '900 16px Cinzel, serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(253, 230, 138, 0.22)';
-      ctx.fillText(rm.name, rm.x + rm.w / 2, rm.y + 20);
-    }
-  }
-
-  private renderSmelterPit(
-    ctx: CanvasRenderingContext2D,
-    bounds: { minX: number; maxX: number; minY: number; maxY: number },
-    nowSec: number
-  ): void {
-    const pitX = 640;
-    const pitY = 176;
-    const pitW = 500;
-    const pitH = 364;
-    if (pitX + pitW < bounds.minX || pitX > bounds.maxX || pitY + pitH < bounds.minY || pitY > bounds.maxY) {
-      return;
-    }
-
-    const visLeft = Math.max(pitX, bounds.minX);
-    const visRight = Math.min(pitX + pitW, bounds.maxX);
-    const visTop = Math.max(pitY, bounds.minY);
-    const visBottom = Math.min(pitY + pitH, bounds.maxY);
-    const visW = visRight - visLeft;
-    const visH = visBottom - visTop;
-
-    // Translucent ember furnace depth veil + recessed stonework
-    ctx.fillStyle = 'rgba(34, 10, 8, 0.52)';
-    ctx.fillRect(visLeft, visTop, visW, visH);
-    const brickPat = worldArt.getPattern(
-      ctx,
-      'citadel',
-      CITADEL_TILES.INTERIOR_BRICK[0],
-      CITADEL_TILES.INTERIOR_BRICK[1],
-      1
-    );
-    if (brickPat) {
-      ctx.globalAlpha = 0.3;
-      ctx.fillStyle = brickPat;
-      ctx.fillRect(visLeft, visTop, visW, visH);
-      // Continue the Foundry gothic stone pilasters down into the molten smelter pit (seamless at y=176)
-      ctx.globalAlpha = 0.66;
-      const pilBottom = Math.min(pitY + pitH - 32, bounds.maxY);
-      const pilH = pilBottom - visTop;
-      if (pilH > 0) {
-        if (696 >= bounds.minX && 664 <= bounds.maxX) ctx.fillRect(664, visTop, 32, pilH);
-        if (856 >= bounds.minX && 824 <= bounds.maxX) ctx.fillRect(824, visTop, 32, pilH);
-        if (1016 >= bounds.minX && 984 <= bounds.maxX) ctx.fillRect(984, visTop, 32, pilH);
-      }
-      ctx.globalAlpha = 1;
-    }
-
-    // Cached rising molten heat shimmer gradient (zero per-frame gradient allocation)
-    if (540 >= bounds.minY && 415 <= bounds.maxY) {
-      if (!this.smelterHeatGrad) {
-        const g = ctx.createLinearGradient(0, 415, 0, 540);
-        g.addColorStop(0, 'rgba(234, 88, 12, 0)');
-        g.addColorStop(0.65, 'rgba(234, 88, 12, 0.36)');
-        g.addColorStop(1, 'rgba(251, 146, 60, 0.82)');
-        this.smelterHeatGrad = g;
-      }
-      ctx.fillStyle = this.smelterHeatGrad;
-      ctx.fillRect(visLeft, 415, visW, 125);
-    }
-
-    // Animated pixel-art bubbling molten lava tiles along pit floor (horizontally culled)
-    const lavaY = 508;
-    if (lavaY + 32 >= bounds.minY && lavaY <= bounds.maxY) {
-      const tileStep = 32;
-      const startCol = Math.max(0, Math.floor((bounds.minX - pitX) / tileStep));
-      const endX = Math.min(pitX + pitW, bounds.maxX + tileStep);
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(pitX, lavaY, pitW, 32);
-      ctx.clip();
-      let drewTile = false;
-      for (let colIdx = startCol; ; colIdx++) {
-        const lx = pitX + colIdx * tileStep;
-        if (lx >= endX) break;
-        const frame = Math.floor(nowSec * 4.2 + colIdx * 0.7) % 2 === 0 ? CITADEL_TILES.LAVA_A : CITADEL_TILES.LAVA_B;
-        if (worldArt.drawTile(ctx, 'citadel', frame[0], frame[1], lx, lavaY, tileStep, 32)) {
-          drewTile = true;
-        }
-      }
-      if (!drewTile) {
-        ctx.fillStyle = '#ea580c';
-        ctx.fillRect(visLeft, lavaY, visW, 32);
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(visLeft, lavaY, visW, 5);
-      }
-      ctx.restore();
-    }
-
-    // Subtle rising smelter embers
-    for (let e = 0; e < 7; e++) {
-      const phase = (nowSec * (0.45 + (e % 3) * 0.12) + e * 0.37) % 1;
-      const ex = pitX + 35 + ((e * 73) % (pitW - 70)) + Math.sin(nowSec * 3 + e) * 12;
-      const ey = 506 - phase * 110;
-      if (ex < bounds.minX || ex > bounds.maxX || ey < bounds.minY || ey > bounds.maxY) continue;
-      ctx.fillStyle = `rgba(253, 224, 71, ${(1 - phase) * 0.75})`;
-      ctx.fillRect(Math.round(ex), Math.round(ey), 3, 3);
-    }
-  }
-
-  private render(nowSec: number, renderAlpha = 1): void {
-    const ctx = this.gctx.ctx;
-    const camX = this.camera.getRenderX(renderAlpha);
-    const camY = this.camera.getRenderY(renderAlpha);
-    drawCitadelBackdrop(ctx, this.viewW, this.viewH, camX, camY, this.gears, nowSec);
-
-    ctx.save();
-    this.camera.applyTransform(ctx, this.viewW, this.viewH, renderAlpha);
-    // Batch nearest-neighbor pixel rendering once for the entire world pass
-    ctx.imageSmoothingEnabled = false;
-
-    const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 160, renderAlpha);
-    const isLowTier = performanceProfile.getTier() === 'low';
-
-    // 1. Gothic Wing Chambers, Recessed Brick Pilasters, Banners & Animated Torches
+    // 1. Static Room Chambers, Pilasters, Frieze, Arches, Pillar Trim, Banners & Stained Glass
     for (const rm of this.world.rooms) {
       if (rm.x + rm.w < bounds.minX || rm.x > bounds.maxX || rm.y + rm.h < bounds.minY || rm.y > bounds.maxY) {
         continue;
       }
-      this.renderRoomDecor(ctx, rm, bounds, nowSec, isLowTier);
+      const visLeft = Math.max(rm.x, bounds.minX);
+      const visRight = Math.min(rm.x + rm.w, bounds.maxX);
+      const visTop = Math.max(rm.y, bounds.minY);
+      const visBottom = Math.min(rm.y + rm.h, bounds.maxY);
+      const visW = visRight - visLeft;
+      const visH = visBottom - visTop;
+      if (visW <= 0 || visH <= 0) continue;
+
+      ctx.fillStyle = rm.tint;
+      ctx.fillRect(visLeft, visTop, visW, visH);
+
+      if (rm.decor === 'crypt' && interiorPat) {
+        ctx.globalAlpha = 0.28;
+        ctx.fillStyle = interiorPat;
+        ctx.fillRect(visLeft, visTop, visW, visH);
+        ctx.globalAlpha = 1;
+      }
+
+      const friezeVisible = rm.y + 31 >= bounds.minY && rm.y <= bounds.maxY;
+      const pilTop = Math.max(rm.y + 28, bounds.minY);
+      const pilBottom = Math.min(rm.y + rm.h, bounds.maxY);
+      const pilH = pilBottom - pilTop;
+
+      if (interiorPat) {
+        ctx.fillStyle = interiorPat;
+        ctx.globalAlpha = 0.72;
+        if (friezeVisible) ctx.fillRect(visLeft, rm.y, visW, 28);
+        if (pilH > 0) {
+          const firstPilIdx = Math.max(0, Math.floor((bounds.minX - (rm.x + 144) - 32) / 160));
+          const maxPilX = Math.min(rm.x + rm.w - 32, bounds.maxX);
+          for (let k = firstPilIdx; ; k++) {
+            const px = rm.x + 144 + k * 160;
+            if (px >= maxPilX) break;
+            if (px + 32 < bounds.minX) continue;
+            ctx.fillRect(px, pilTop, 32, pilH);
+          }
+        }
+        ctx.globalAlpha = 1;
+      } else if (friezeVisible) {
+        ctx.fillStyle = 'rgba(16, 13, 28, 0.55)';
+        ctx.fillRect(visLeft, rm.y, visW, 28);
+      }
+
+      if (friezeVisible) {
+        ctx.fillStyle = 'rgba(8, 6, 16, 0.45)';
+        ctx.fillRect(visLeft, rm.y + 28, visW, 3);
+      }
+
+      const firstBay = Math.max(0, Math.floor((bounds.minX - (rm.x + 80) - 96) / 160));
+      const maxBayX = Math.min(rm.x + rm.w - 60, bounds.maxX + 96);
+      const showHighDecor = !isLowTier;
+
+      for (let bayIdx = firstBay; ; bayIdx++) {
+        const ax = rm.x + 80 + bayIdx * 160;
+        if (ax >= maxBayX) break;
+        if (ax + 96 < bounds.minX) continue;
+
+        if (showHighDecor) {
+          ctx.strokeStyle = 'rgba(186, 178, 224, 0.13)';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(ax - 64, rm.y + rm.h);
+          ctx.lineTo(ax - 64, rm.y + 94);
+          ctx.arc(ax, rm.y + 94, 64, Math.PI, 0);
+          ctx.lineTo(ax + 64, rm.y + rm.h);
+          ctx.stroke();
+
+          const pilasterX = ax + 64;
+          if (pilasterX + 32 <= rm.x + rm.w - 8 && pilasterX <= bounds.maxX && pilasterX + 32 >= bounds.minX) {
+            if (rm.y + 110 >= bounds.minY && rm.y + 78 <= bounds.maxY) {
+              worldArt.drawTile(ctx, 'citadel', CITADEL_TILES.PILLAR_TRIM[0], CITADEL_TILES.PILLAR_TRIM[1], pilasterX, rm.y + 78, 32, 32);
+            }
+            if (
+              (rm.decor === 'nave' || rm.decor === 'belfry' || rm.decor === 'foundry' || rm.decor === 'observatory') &&
+              bayIdx % 2 === 0 &&
+              rm.y + 150 >= bounds.minY &&
+              rm.y + 112 <= bounds.maxY
+            ) {
+              worldArt.drawTile(ctx, 'citadel', CITADEL_TILES.WALL_BANNER[0], CITADEL_TILES.WALL_BANNER[1], pilasterX, rm.y + 112, 32, 38);
+            }
+          }
+
+          if (rm.decor === 'crypt' && bayIdx % 2 === 0 && rm.y + 92 >= bounds.minY && rm.y + 44 <= bounds.maxY) {
+            ctx.globalAlpha = 0.58;
+            worldArt.drawTile(ctx, 'citadel', CITADEL_TILES.STAINED_GLASS[0], CITADEL_TILES.STAINED_GLASS[1], ax - 24, rm.y + 44, 48, 48);
+            ctx.globalAlpha = 1;
+          }
+        }
+      }
+
+      if (friezeVisible) {
+        ctx.font = '900 16px Cinzel, serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(253, 230, 138, 0.22)';
+        ctx.fillText(rm.name, rm.x + rm.w / 2, rm.y + 20);
+      }
     }
 
-    // 2. Animated Molten Foundry Smelter Pit
-    this.renderSmelterPit(ctx, bounds, nowSec);
+    // 2. Static Smelter Pit Masonry Backdrop & Rising Heat Glow
+    const pitX = 640;
+    const pitY = 176;
+    const pitW = 500;
+    const pitH = 364;
+    if (!(pitX + pitW < bounds.minX || pitX > bounds.maxX || pitY + pitH < bounds.minY || pitY > bounds.maxY)) {
+      const visLeft = Math.max(pitX, bounds.minX);
+      const visRight = Math.min(pitX + pitW, bounds.maxX);
+      const visTop = Math.max(pitY, bounds.minY);
+      const visBottom = Math.min(pitY + pitH, bounds.maxY);
+      const visW = visRight - visLeft;
+      const visH = visBottom - visTop;
+      ctx.fillStyle = 'rgba(34, 10, 8, 0.52)';
+      ctx.fillRect(visLeft, visTop, visW, visH);
+      if (interiorPat) {
+        ctx.globalAlpha = 0.3;
+        ctx.fillStyle = interiorPat;
+        ctx.fillRect(visLeft, visTop, visW, visH);
+        ctx.globalAlpha = 0.66;
+        const pilBottom = Math.min(pitY + pitH - 32, bounds.maxY);
+        const pilH = pilBottom - visTop;
+        if (pilH > 0) {
+          if (696 >= bounds.minX && 664 <= bounds.maxX) ctx.fillRect(664, visTop, 32, pilH);
+          if (856 >= bounds.minX && 824 <= bounds.maxX) ctx.fillRect(824, visTop, 32, pilH);
+          if (1016 >= bounds.minX && 984 <= bounds.maxX) ctx.fillRect(984, visTop, 32, pilH);
+        }
+        ctx.globalAlpha = 1;
+      }
+      if (540 >= bounds.minY && 415 <= bounds.maxY) {
+        const g = ctx.createLinearGradient(0, 415, 0, 540);
+        g.addColorStop(0, 'rgba(234, 88, 12, 0)');
+        g.addColorStop(0.65, 'rgba(234, 88, 12, 0.36)');
+        g.addColorStop(1, 'rgba(251, 146, 60, 0.82)');
+        ctx.fillStyle = g;
+        ctx.fillRect(visLeft, 415, visW, 125);
+      }
+    }
 
-    // 3. Diegetic Signposts (frustum culled)
+    // 3. Diegetic Signposts (baked once — zero per-frame fillText)
     ctx.font = '800 11px Inter, sans-serif';
     ctx.textAlign = 'center';
     for (const sp of this.world.signposts) {
@@ -2120,8 +1993,9 @@ export class AetherClockGame implements IGameInstance {
       ctx.fillText(sp.text, sp.x, sp.y);
     }
 
-    // 4. Pixel-Art Stone Walls, Foundry Bridges, Brass Grates & Violet Phase-Gates
+    // 4. Static Stone Walls, Foundry Bridges & Brass Grates (baked once — zero per-frame CanvasPattern)
     for (const pl of this.world.platforms) {
+      if (pl.type === 'phaseGate') continue;
       if (pl.x + pl.w < bounds.minX || pl.x > bounds.maxX || pl.y + pl.h < bounds.minY || pl.y > bounds.maxY) {
         continue;
       }
@@ -2167,8 +2041,6 @@ export class AetherClockGame implements IGameInstance {
         ctx.lineWidth = 1.5;
         ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
       } else if (pl.type === 'oneway') {
-        // BRASS_GRATE artwork occupies the top 22px of the 32x32 tile (bars + lower studs),
-        // so rendering at native 1:1 32px scale clipped to max(pl.h, 22) keeps razor-sharp lattice detail.
         const grateVisualH = Math.max(pl.h, 22);
         const drew = worldArt.drawTiledWall(
           ctx,
@@ -2186,40 +2058,147 @@ export class AetherClockGame implements IGameInstance {
           ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
           ctx.fillStyle = '#fbbf24';
           ctx.fillRect(pl.x, pl.y, pl.w, 2);
-          ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([6, 4]);
-          ctx.beginPath();
-          ctx.moveTo(pl.x, pl.y + pl.h);
-          ctx.lineTo(pl.x + pl.w, pl.y + pl.h);
-          ctx.stroke();
-          ctx.setLineDash([]);
         }
-      } else if (pl.type === 'phaseGate') {
-        const phasing = this.player.phaseTimer > 0;
-        const pulse = 0.88 + Math.sin(nowSec * 6) * 0.12;
-        ctx.save();
-        ctx.globalAlpha = phasing ? 0.26 : pulse;
-        const drew = worldArt.drawTiledWall(
-          ctx,
-          'citadel',
-          pl.x,
-          pl.y,
-          pl.w,
-          pl.h,
-          CITADEL_TILES.PHASE_GATE,
-          undefined,
-          22
-        );
-        if (!drew) {
-          ctx.fillStyle = phasing ? 'rgba(192,132,252,0.18)' : 'rgba(168,85,247,0.62)';
-          ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
-        }
-        ctx.strokeStyle = phasing ? 'rgba(232, 121, 249, 0.35)' : '#e879f9';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
-        ctx.restore();
       }
+    }
+  }
+
+  /** Lightweight dynamic-only pass for animated wall torches & bubbling molten lava (zero ctx.clip). */
+  private renderDynamicRoomEffects(
+    ctx: CanvasRenderingContext2D,
+    bounds: { minX: number; maxX: number; minY: number; maxY: number },
+    nowSec: number,
+    isLowTier: boolean
+  ): void {
+    // Animated wall torches (skipped every other bay on 'low' tier for maximum mobile FPS)
+    const torchStep = isLowTier ? 2 : 1;
+    for (const rm of this.world.rooms) {
+      if (rm.x + rm.w < bounds.minX || rm.x > bounds.maxX || rm.y + rm.h < bounds.minY || rm.y > bounds.maxY) {
+        continue;
+      }
+      const firstBay = Math.max(0, Math.floor((bounds.minX - (rm.x + 80) - 96) / 160));
+      const maxBayX = Math.min(rm.x + rm.w - 60, bounds.maxX + 96);
+      const isTallRoom = rm.h > 480;
+      const torchY0 = isTallRoom ? rm.y + 158 : Math.min(rm.y + rm.h - 74, rm.y + 158);
+      const torchY1 = isTallRoom ? Math.round(rm.y + rm.h * 0.52) : -99999;
+      const torchY2 = isTallRoom ? rm.y + rm.h - 148 : -99999;
+      const torchCount = isTallRoom ? 3 : 1;
+
+      for (let bayIdx = firstBay; ; bayIdx++) {
+        const ax = rm.x + 80 + bayIdx * 160;
+        if (ax >= maxBayX) break;
+        if (bayIdx % torchStep !== 0) continue;
+        const pilasterX = ax + 64;
+        if (pilasterX + 32 > rm.x + rm.w - 8 || pilasterX > bounds.maxX || pilasterX + 32 < bounds.minX) continue;
+        for (let ti = 0; ti < torchCount; ti++) {
+          const torchY = ti === 0 ? torchY0 : ti === 1 ? torchY1 : torchY2;
+          if (torchY <= rm.y + 68 || torchY >= rm.y + rm.h - 38) continue;
+          if (torchY + 36 < bounds.minY || torchY - 30 > bounds.maxY) continue;
+          const seed = bayIdx + ti * 3;
+          const torchTile =
+            Math.floor(nowSec * 6.5 + seed) % 2 === 0 ? CITADEL_TILES.TORCH_A : CITADEL_TILES.TORCH_B;
+          if (!isLowTier) {
+            const flicker = Math.sin(nowSec * 11 + seed * 2.1) * 3;
+            ctx.fillStyle = rm.decor === 'crypt' ? 'rgba(192, 132, 252, 0.14)' : 'rgba(251, 146, 60, 0.16)';
+            ctx.beginPath();
+            ctx.arc(pilasterX + 16, torchY + 8, 28 + flicker, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          worldArt.drawTile(ctx, 'citadel', torchTile[0], torchTile[1], pilasterX, torchY, 32, 32);
+        }
+      }
+    }
+
+    // Animated smelter lava surface (zero ctx.clip — cleanly clamped to pit bounds!)
+    const pitX = 640;
+    const pitW = 500;
+    const lavaY = 508;
+    if (
+      pitX + pitW >= bounds.minX &&
+      pitX <= bounds.maxX &&
+      lavaY + 32 >= bounds.minY &&
+      lavaY <= bounds.maxY
+    ) {
+      const tileStep = 32;
+      const startCol = Math.max(0, Math.floor((bounds.minX - pitX) / tileStep));
+      const pitEndX = pitX + pitW;
+      const endX = Math.min(pitEndX, bounds.maxX + tileStep);
+      let drewTile = false;
+      for (let colIdx = startCol; ; colIdx++) {
+        const lx = pitX + colIdx * tileStep;
+        if (lx >= endX) break;
+        const dw = Math.min(tileStep, pitEndX - lx);
+        if (dw <= 0) break;
+        const frame = Math.floor(nowSec * 4.2 + colIdx * 0.7) % 2 === 0 ? CITADEL_TILES.LAVA_A : CITADEL_TILES.LAVA_B;
+        if (worldArt.drawTile(ctx, 'citadel', frame[0], frame[1], lx, lavaY, dw, 32)) {
+          drewTile = true;
+        }
+      }
+      if (!drewTile) {
+        ctx.fillStyle = '#ea580c';
+        ctx.fillRect(Math.max(pitX, bounds.minX), lavaY, Math.min(pitEndX, bounds.maxX) - Math.max(pitX, bounds.minX), 32);
+      }
+
+      if (!isLowTier) {
+        for (let e = 0; e < 7; e++) {
+          const phase = (nowSec * (0.45 + (e % 3) * 0.12) + e * 0.37) % 1;
+          const ex = pitX + 35 + ((e * 73) % (pitW - 70)) + Math.sin(nowSec * 3 + e) * 12;
+          const ey = 506 - phase * 110;
+          if (ex < bounds.minX || ex > bounds.maxX || ey < bounds.minY || ey > bounds.maxY) continue;
+          ctx.fillStyle = `rgba(253, 224, 71, ${(1 - phase) * 0.75})`;
+          ctx.fillRect(Math.round(ex), Math.round(ey), 3, 3);
+        }
+      }
+    }
+  }
+
+  private render(nowSec: number, renderAlpha = 1): void {
+    const ctx = this.gctx.ctx;
+    const camX = this.camera.getRenderX(renderAlpha);
+    const camY = this.camera.getRenderY(renderAlpha);
+    drawCitadelBackdrop(ctx, this.viewW, this.viewH, camX, camY, this.gears, nowSec);
+
+    ctx.save();
+    this.camera.applyTransform(ctx, this.viewW, this.viewH, renderAlpha);
+    // Batch nearest-neighbor pixel rendering once for the entire world pass
+    ctx.imageSmoothingEnabled = false;
+
+    const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 120, renderAlpha);
+    const isLowTier = performanceProfile.getTier() === 'low';
+
+    // Re-bake static chunks once when the pixel-art atlas finishes async decode
+    if (!this.staticAtlasBaked && worldArt.isAtlasReady('citadel')) {
+      this.staticChunks.clear();
+      this.staticAtlasBaked = true;
+    }
+
+    // 1-4. Pre-Baked Static World Chunks (2-4 fast drawImage blits instead of 70+ pattern/stroke/text calls!)
+    this.staticChunks.drawVisible(ctx, bounds, (octx, cb) => this.bakeStaticChunk(octx, cb));
+
+    // Dynamic torches & bubbling smelter lava
+    this.renderDynamicRoomEffects(ctx, bounds, nowSec, isLowTier);
+
+    // Dynamic Violet Phase-Gates (only 2-3 in the entire citadel)
+    for (let i = 0; i < this.phaseGates.length; i++) {
+      const pl = this.phaseGates[i];
+      if (pl.x + pl.w < bounds.minX || pl.x > bounds.maxX || pl.y + pl.h < bounds.minY || pl.y > bounds.maxY) {
+        continue;
+      }
+      const phasing = this.player.phaseTimer > 0;
+      const pulse = 0.88 + Math.sin(nowSec * 6) * 0.12;
+      ctx.globalAlpha = phasing ? 0.26 : pulse;
+      ctx.fillStyle = phasing ? 'rgba(192,132,252,0.22)' : 'rgba(168,85,247,0.68)';
+      ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+      if (worldArt.isAtlasReady('citadel')) {
+        for (let gy = pl.y; gy < pl.y + pl.h; gy += 22) {
+          const gh = Math.min(22, pl.y + pl.h - gy);
+          worldArt.drawTile(ctx, 'citadel', CITADEL_TILES.PHASE_GATE[0], CITADEL_TILES.PHASE_GATE[1], pl.x, gy, pl.w, gh);
+        }
+      }
+      ctx.strokeStyle = phasing ? 'rgba(232, 121, 249, 0.35)' : '#e879f9';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
+      ctx.globalAlpha = 1;
     }
 
     // 5. Elemental Seals (frustum culled, zero-blur glow halo)
@@ -2355,7 +2334,13 @@ export class AetherClockGame implements IGameInstance {
     }
 
     const minimapInterval = performanceProfile.getMinimapInterval();
-    if (this.minimapDirty || this.minimapFrame === 0) {
+    if (
+      this.minimapDirty ||
+      (this.minimapFrame === 0 &&
+        (Math.abs(this.player.x - this.lastMiniPx) > 6 || Math.abs(this.player.y - this.lastMiniPy) > 6))
+    ) {
+      this.lastMiniPx = this.player.x;
+      this.lastMiniPy = this.player.y;
       this.renderMinimap();
       this.minimapDirty = false;
     }
@@ -2425,6 +2410,7 @@ export class AetherClockGame implements IGameInstance {
   }
 
   public refreshSettings(): void {
+    this.staticChunks.clear();
     this.syncControlsLegend();
     this.syncWingBannerLayout();
     if (this.touchMounted && this.mountedMoveStyle !== settingsStore.getMobileControlStyle()) {
@@ -2456,6 +2442,7 @@ export class AetherClockGame implements IGameInstance {
     this.combo.reset();
     this.screenPulse.clear();
     this.input.destroy();
+    this.staticChunks.clear();
     this.smelterHeatGrad = null;
     this.gctx.hudRoot.innerHTML = '';
     this.gctx.touchRoot.innerHTML = '';

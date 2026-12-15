@@ -82,6 +82,7 @@ export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
 interface StoredSettings {
   playerName: string;
   showEnemyRange: boolean;
+  showFpsCounter: boolean;
   aimAssist: boolean;
   hapticsEnabled: boolean;
   graphicsQuality: GraphicsQualityMode;
@@ -139,6 +140,7 @@ class SettingsStore {
     const defaults: StoredSettings = {
       playerName: '',
       showEnemyRange: true,
+      showFpsCounter: true,
       aimAssist: true,
       hapticsEnabled: true,
       graphicsQuality: 'auto',
@@ -168,6 +170,7 @@ class SettingsStore {
       return {
         playerName,
         showEnemyRange: parsed.showEnemyRange !== false,
+        showFpsCounter: parsed.showFpsCounter !== false,
         aimAssist: parsed.aimAssist !== false,
         hapticsEnabled: parsed.hapticsEnabled !== false,
         graphicsQuality,
@@ -220,6 +223,16 @@ class SettingsStore {
   public setShowEnemyRange(show: boolean): void {
     if (this.state.showEnemyRange === show) return;
     this.state.showEnemyRange = show;
+    this.persist();
+  }
+
+  public getShowFpsCounter(): boolean {
+    return this.state.showFpsCounter;
+  }
+
+  public setShowFpsCounter(show: boolean): void {
+    if (this.state.showFpsCounter === show) return;
+    this.state.showFpsCounter = show;
     this.persist();
   }
 

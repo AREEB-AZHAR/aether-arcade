@@ -5,6 +5,7 @@
  */
 
 import { snap8Direction } from './CombatUtils';
+import { isMobilePlatform } from './Platform';
 
 /**
  * Shared HTML markup for the classic 8-way tactile Arcane-Clockwork D-Pad widget.
@@ -42,13 +43,24 @@ export function createMoveControlMarkup(
 }
 
 /**
- * Dirty-checked touch action button cooldown ring visual.
- * `readyRatio` in [0, 1]: 1 = ready (removes `.on-cooldown`), < 1 = recharging (`--cd-pct`).
- * Writes DOM attributes only when integer percentage (0..100) changes (zero DOM thrash).
+ * Dirty-checked touch action button cooldown visual.
+ * - On mobile Android WebView: uses a binary `.on-cooldown` class toggle (zero per-frame CSS
+ *   conic-gradient mutations or compositor repaints over the live <canvas>!).
+ * - On desktop: smoothly animates `--cd-pct` conic ring when integer percentage changes.
  */
 export function setButtonCooldownVisual(btn: HTMLElement | null, readyRatio: number): void {
   if (!btn) return;
   const clamped = Math.max(0, Math.min(1, readyRatio));
+  const ready = clamped >= 0.995;
+
+  if (isMobilePlatform()) {
+    const state = ready ? '1' : '0';
+    if (btn.dataset.cdPct === state) return;
+    btn.dataset.cdPct = state;
+    btn.classList.toggle('on-cooldown', !ready);
+    return;
+  }
+
   const pct = Math.round(clamped * 100);
   const pctStr = String(pct);
   if (btn.dataset.cdPct === pctStr) return;

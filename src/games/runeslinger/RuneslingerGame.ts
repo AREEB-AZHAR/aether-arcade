@@ -266,6 +266,15 @@ export class RuneslingerGame implements IGameInstance {
   private lastManaPct = -1;
   private lastDashPct = -1;
   private minimapFrame = 0;
+  private lastMiniPx = -99999;
+  private lastMiniPy = -99999;
+  private simTick = 0;
+  private lastWalkableIslandIdx = 0;
+  private islandSpriteCache = new Map<
+    number,
+    { canvas: HTMLCanvasElement; cleared: boolean; scale: number; ox: number; oy: number; w: number; h: number }
+  >();
+  private islandAtlasBaked = false;
   private engageBounds: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   private renderBounds: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   private scratchCircle: Circle = { x: 0, y: 0, r: 0 };
@@ -341,7 +350,12 @@ export class RuneslingerGame implements IGameInstance {
     this.input = new InputManager(context.canvas);
     this.loop = new GameLoop(
       (dt, rawDt) => this.step(dt, rawDt),
-      (nowSec, renderAlpha) => this.render(nowSec, renderAlpha)
+      (nowSec, renderAlpha) => this.render(nowSec, renderAlpha),
+      (wallDt) => {
+        if (this.started && !this.over && !this.victorySlowMo) {
+          this.runElapsed += wallDt;
+        }
+      }
     );
     this.mountHud();
     this.setupInputs();
@@ -976,6 +990,12 @@ export class RuneslingerGame implements IGameInstance {
     this.lastManaPct = -1;
     this.lastDashPct = -1;
     this.minimapFrame = 0;
+    this.lastMiniPx = -99999;
+    this.lastMiniPy = -99999;
+    this.simTick = 0;
+    this.lastWalkableIslandIdx = 0;
+    this.clearIslandCache();
+    this.islandAtlasBaked = false;
     this.camera.snapTo(0, 0);
     this.loop.resetEffects();
     this.updateWandHud();
@@ -1137,13 +1157,114 @@ export class RuneslingerGame implements IGameInstance {
     }
   }
 
+  private clearIslandCache(): void {
+    for (const entry of this.islandSpriteCache.values()) {
+      entry.canvas.width = 0;
+      entry.canvas.height = 0;
+    }
+    this.islandSpriteCache.clear();
+  }
+
+  private getOrBakeIslandSprite(
+    isl: Island,
+    scale: number
+  ): { canvas: HTMLCanvasElement; cleared: boolean; scale: number; ox: number; oy: number; w: number; h: number } | null {
+    const existing = this.islandSpriteCache.get(isl.id);
+    if (existing && existing.cleared === isl.cleared && existing.scale === scale) {
+      return existing;
+    }
+    if (existing) {
+      existing.canvas.width = 0;
+      existing.canvas.height = 0;
+      this.islandSpriteCache.delete(isl.id);
+    }
+    if (typeof document === 'undefined') return null;
+
+    const padX = 24;
+    const padTop = 24;
+    const padBottom = 56;
+    const worldW = Math.ceil(isl.rx * 2 + padX * 2);
+    const worldH = Math.ceil(isl.ry * 2 + padTop + padBottom);
+    const ox = isl.x - isl.rx - padX;
+    const oy = isl.y - isl.ry - padTop;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(64, Math.round(worldW * scale));
+    canvas.height = Math.max(64, Math.round(worldH * scale));
+    const octx = canvas.getContext('2d');
+    if (!octx) return null;
+
+    octx.setTransform(scale, 0, 0, scale, -ox * scale, -oy * scale);
+    octx.imageSmoothingEnabled = false;
+
+    const cliffPat = worldArt.getPattern(
+      octx,
+      'runeslinger',
+      RUNESLINGER_TILES.CLIFF_RIM[0],
+      RUNESLINGER_TILES.CLIFF_RIM[1],
+      1.25
+    );
+    const rimPat = worldArt.getPattern(
+      octx,
+      'runeslinger',
+      RUNESLINGER_TILES.CLIFF_RIM[0],
+      RUNESLINGER_TILES.CLIFF_RIM[1],
+      1
+    );
+    const floorPat = worldArt.getPattern(octx, 'runeslinger', isl.floorTile[0], isl.floorTile[1], 1.5);
+
+    this.tracePoly(octx, isl.poly, 30);
+    octx.fillStyle = cliffPat ?? '#0a1120';
+    octx.fill();
+    octx.fillStyle = 'rgba(5, 8, 18, 0.62)';
+    octx.fill();
+    octx.strokeStyle = '#040710';
+    octx.lineWidth = 4;
+    octx.lineJoin = 'round';
+    octx.stroke();
+
+    this.tracePoly(octx, isl.poly, 0);
+    octx.fillStyle = floorPat ?? (isl.role === 'BOSS' ? '#1f122b' : '#152039');
+    octx.fill();
+
+    octx.strokeStyle = '#070b16';
+    octx.lineWidth = 12;
+    octx.lineJoin = 'round';
+    octx.stroke();
+
+    if (rimPat) {
+      octx.strokeStyle = rimPat;
+      octx.lineWidth = 8;
+      octx.stroke();
+    }
+
+    octx.strokeStyle = isl.cleared ? '#475569' : ELEMENTS[isl.element].color;
+    octx.lineWidth = 2.5;
+    octx.stroke();
+
+    const entry = { canvas, cleared: isl.cleared, scale, ox, oy, w: worldW, h: worldH };
+    this.islandSpriteCache.set(isl.id, entry);
+    return entry;
+  }
+
   private isWalkable(x: number, y: number): boolean {
     const islands = this.world.islands;
+    // O(1) fast-path: test the most recently occupied island first
+    const hint = islands[this.lastWalkableIslandIdx];
+    if (hint) {
+      const hdx = (x - hint.x) / (hint.rx * 0.91);
+      const hdy = (y - hint.y) / (hint.ry * 0.91);
+      if (hdx * hdx + hdy * hdy <= 1) return true;
+    }
     for (let i = 0; i < islands.length; i++) {
+      if (i === this.lastWalkableIslandIdx) continue;
       const isl = islands[i];
       const dx = (x - isl.x) / (isl.rx * 0.91);
       const dy = (y - isl.y) / (isl.ry * 0.91);
-      if (dx * dx + dy * dy <= 1) return true;
+      if (dx * dx + dy * dy <= 1) {
+        this.lastWalkableIslandIdx = i;
+        return true;
+      }
     }
     const bridges = this.world.bridges;
     for (let i = 0; i < bridges.length; i++) {
@@ -1231,7 +1352,7 @@ export class RuneslingerGame implements IGameInstance {
       return;
     }
     if (!this.started || this.over) return;
-    this.runElapsed += rawDt;
+    this.simTick++;
     this.outOfRangeTextCd = Math.max(0, this.outOfRangeTextCd - rawDt);
     this.bossBridgeUnlockFlash = Math.max(0, this.bossBridgeUnlockFlash - rawDt);
     this.touchTapCastTimer = Math.max(0, this.touchTapCastTimer - rawDt);
@@ -1315,47 +1436,49 @@ export class RuneslingerGame implements IGameInstance {
       (this.touchMounted && !this.input.mouse.active);
 
     if (usingTouchInput) {
-      const assistEnabled = settingsStore.getAimAssist();
-      this.aimCandidates.length = 0;
-      if (assistEnabled) {
-        let count = 0;
-        for (let i = 0; i < this.enemies.length; i++) {
-          const e = this.enemies[i];
-          if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, this.engageBounds)) {
-            continue;
+      if (this.input.touch.aiming || this.simTick % 3 === 0) {
+        const assistEnabled = settingsStore.getAimAssist();
+        this.aimCandidates.length = 0;
+        if (assistEnabled) {
+          let count = 0;
+          for (let i = 0; i < this.enemies.length; i++) {
+            const e = this.enemies[i];
+            if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, this.engageBounds)) {
+              continue;
+            }
+            let slot: PooledAimCandidate;
+            if (count < this.aimCandidatePool.length) {
+              slot = this.aimCandidatePool[count];
+            } else {
+              slot = { x: 0, y: 0, priority: 1, radius: 16, enemy: null };
+              this.aimCandidatePool.push(slot);
+            }
+            slot.x = e.x;
+            slot.y = e.y;
+            slot.radius = e.radius;
+            slot.priority = e.type === 'BOSS' ? 1.25 : e.type === 'WARDEN' ? 1.15 : 1.0;
+            slot.enemy = e;
+            this.aimCandidates.push(slot);
+            count++;
           }
-          let slot: PooledAimCandidate;
-          if (count < this.aimCandidatePool.length) {
-            slot = this.aimCandidatePool[count];
-          } else {
-            slot = { x: 0, y: 0, priority: 1, radius: 16, enemy: null };
-            this.aimCandidatePool.push(slot);
-          }
-          slot.x = e.x;
-          slot.y = e.y;
-          slot.radius = e.radius;
-          slot.priority = e.type === 'BOSS' ? 1.25 : e.type === 'WARDEN' ? 1.15 : 1.0;
-          slot.enemy = e;
-          this.aimCandidates.push(slot);
-          count++;
         }
-      }
 
-      const aimRes = resolveAimAssist(
-        p.x,
-        p.y,
-        p.aimX,
-        p.aimY,
-        this.input.touch.aiming,
-        this.input.touch.aimX,
-        this.input.touch.aimY,
-        this.aimCandidates,
-        assistEnabled,
-        AIM_ASSIST_CONE_RAD
-      );
-      p.aimX = aimRes.aimX;
-      p.aimY = aimRes.aimY;
-      this.lockedEnemy = aimRes.lockedTarget ? (aimRes.lockedTarget as PooledAimCandidate).enemy : null;
+        const aimRes = resolveAimAssist(
+          p.x,
+          p.y,
+          p.aimX,
+          p.aimY,
+          this.input.touch.aiming,
+          this.input.touch.aimX,
+          this.input.touch.aimY,
+          this.aimCandidates,
+          assistEnabled,
+          AIM_ASSIST_CONE_RAD
+        );
+        p.aimX = aimRes.aimX;
+        p.aimY = aimRes.aimY;
+        this.lockedEnemy = aimRes.lockedTarget ? (aimRes.lockedTarget as PooledAimCandidate).enemy : null;
+      }
     } else {
       this.lockedEnemy = null;
       if (this.input.mouse.active) {
@@ -2240,30 +2363,24 @@ export class RuneslingerGame implements IGameInstance {
     this.renderBounds.maxY = rawRenderBounds.maxY;
     const bounds = this.renderBounds;
     const lowTier = performanceProfile.getTier() === 'low';
+    const islandScale = performanceProfile.getChunkScale();
 
-    const bridgePat = worldArt.getPattern(
-      ctx,
-      'runeslinger',
-      RUNESLINGER_TILES.LIGHT_BRIDGE[0],
-      RUNESLINGER_TILES.LIGHT_BRIDGE[1],
-      1
-    );
-    const cliffPat = worldArt.getPattern(
-      ctx,
-      'runeslinger',
-      RUNESLINGER_TILES.CLIFF_RIM[0],
-      RUNESLINGER_TILES.CLIFF_RIM[1],
-      1.25
-    );
-    const rimPat = worldArt.getPattern(
-      ctx,
-      'runeslinger',
-      RUNESLINGER_TILES.CLIFF_RIM[0],
-      RUNESLINGER_TILES.CLIFF_RIM[1],
-      1
-    );
+    if (!this.islandAtlasBaked && worldArt.isAtlasReady('runeslinger')) {
+      this.clearIslandCache();
+      this.islandAtlasBaked = true;
+    }
 
-    // 1. Pixel-Art Radiant Light-Bridges (tightly frustum culled, zero shadowBlur)
+    const bridgePat = lowTier
+      ? null
+      : worldArt.getPattern(
+          ctx,
+          'runeslinger',
+          RUNESLINGER_TILES.LIGHT_BRIDGE[0],
+          RUNESLINGER_TILES.LIGHT_BRIDGE[1],
+          1
+        );
+
+    // 1. Pixel-Art Radiant Light-Bridges (tightly frustum culled, zero CanvasPattern/dash on 'low' tier)
     const bridges = this.world.bridges;
     for (let i = 0; i < bridges.length; i++) {
       const b = bridges[i];
@@ -2284,17 +2401,6 @@ export class RuneslingerGame implements IGameInstance {
           ? 0.25 + Math.sin(nowSec * 16) * 0.15
           : 0;
 
-        // Soft outer energy halo (zero shadowBlur)
-        ctx.lineCap = 'round';
-        ctx.strokeStyle = b.isBossBridge ? 'rgba(244, 63, 94, 0.24)' : 'rgba(56, 189, 248, 0.18)';
-        ctx.lineWidth = b.width + 16;
-        ctx.beginPath();
-        ctx.moveTo(b.x1, b.y1);
-        ctx.lineTo(b.x2, b.y2);
-        ctx.stroke();
-
-        // Pixel-art tiled light-bridge band aligned along the bridge axis
-        ctx.save();
         ctx.translate(b.x1, b.y1);
         ctx.rotate(b.angle);
         const bandH = b.width * 0.92;
@@ -2308,21 +2414,22 @@ export class RuneslingerGame implements IGameInstance {
           ctx.fillRect(-flow, 0, b.length, bandH);
           ctx.restore();
         } else {
-          ctx.fillStyle = b.isBossBridge ? 'rgba(244, 63, 94, 0.34)' : 'rgba(56, 189, 248, 0.26)';
+          ctx.fillStyle = b.isBossBridge ? 'rgba(244, 63, 94, 0.34)' : 'rgba(56, 189, 248, 0.28)';
           ctx.fillRect(0, bandTop, b.length, bandH);
+          ctx.fillStyle = b.isBossBridge ? 'rgba(253, 224, 71, 0.22)' : 'rgba(186, 230, 253, 0.18)';
+          ctx.fillRect(0, -bandH * 0.24, b.length, bandH * 0.48);
         }
 
-        if (b.isBossBridge) {
+        if (b.isBossBridge && !lowTier) {
           ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
           ctx.globalAlpha = Math.min(0.85, 0.45 + bossSurge);
           ctx.fillRect(0, bandTop, b.length, bandH);
           ctx.globalAlpha = 1;
         }
 
-        // Glowing crisp border energy rails
         ctx.strokeStyle = b.isBossBridge ? '#fb7185' : '#7dd3fc';
         ctx.lineWidth = b.isBossBridge ? 3 : 2.2;
-        ctx.globalAlpha = b.isBossBridge ? 0.85 : 0.62;
+        ctx.globalAlpha = b.isBossBridge ? 0.85 : 0.68;
         ctx.beginPath();
         ctx.moveTo(0, -halfW + 3);
         ctx.lineTo(b.length, -halfW + 3);
@@ -2330,79 +2437,50 @@ export class RuneslingerGame implements IGameInstance {
         ctx.lineTo(b.length, halfW - 3);
         ctx.stroke();
 
-        // Center directional energy dashes
-        ctx.strokeStyle = b.isBossBridge ? '#fde047' : '#e0f2fe';
-        ctx.lineWidth = 3;
-        ctx.globalAlpha = b.isBossBridge ? 0.78 : 0.46;
-        ctx.setLineDash([14, 14]);
-        ctx.lineDashOffset = -nowSec * (b.isBossBridge ? 54 : 36);
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(b.length, 0);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.restore();
+        if (!lowTier) {
+          ctx.strokeStyle = b.isBossBridge ? '#fde047' : '#e0f2fe';
+          ctx.lineWidth = 3;
+          ctx.globalAlpha = b.isBossBridge ? 0.78 : 0.46;
+          ctx.setLineDash([14, 14]);
+          ctx.lineDashOffset = -nowSec * (b.isBossBridge ? 54 : 36);
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(b.length, 0);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
       } else {
-        // Locked Boss Bridge seal cue
-        ctx.strokeStyle = 'rgba(244, 63, 94, 0.22)';
+        ctx.strokeStyle = 'rgba(244, 63, 94, 0.28)';
         ctx.lineWidth = 4;
-        ctx.setLineDash([8, 14]);
         ctx.beginPath();
         ctx.moveTo(b.x1, b.y1);
         ctx.lineTo(b.x2, b.y2);
         ctx.stroke();
-        ctx.setLineDash([]);
       }
       ctx.restore();
     }
 
-    // 2. Pixel-Art Floating Islands, Craggy Stone Rims, Shrines & Obelisks (tightly frustum culled)
+    // 2. Pre-Baked Pixel-Art Floating Islands (1 drawImage per visible island — ZERO per-frame polygon CanvasPattern!)
     const islands = this.world.islands;
     for (let i = 0; i < islands.length; i++) {
       const isl = islands[i];
       if (
-        isl.x + isl.rx + 16 < bounds.minX ||
-        isl.x - isl.rx - 16 > bounds.maxX ||
-        isl.y + isl.ry + 36 < bounds.minY ||
-        isl.y - isl.ry - 16 > bounds.maxY
+        isl.x + isl.rx + 24 < bounds.minX ||
+        isl.x - isl.rx - 24 > bounds.maxX ||
+        isl.y + isl.ry + 56 < bounds.minY ||
+        isl.y - isl.ry - 24 > bounds.maxY
       ) {
         continue;
       }
 
-      // 2a. Extruded Pixel-Art Craggy Cliff Underside
-      ctx.save();
-      this.tracePoly(ctx, isl.poly, 30);
-      ctx.fillStyle = cliffPat ?? '#0a1120';
-      ctx.fill();
-      ctx.fillStyle = 'rgba(5, 8, 18, 0.62)';
-      ctx.fill();
-      ctx.strokeStyle = '#040710';
-      ctx.lineWidth = 4;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-
-      // 2b. Cached Pixel-Art Stone Interior Fill
-      const floorPat = worldArt.getPattern(ctx, 'runeslinger', isl.floorTile[0], isl.floorTile[1], 1.5);
-      this.tracePoly(ctx, isl.poly, 0);
-      ctx.fillStyle = floorPat ?? (isl.role === 'BOSS' ? '#1f122b' : '#152039');
-      ctx.fill();
-
-      // 2c. Crisp Pixel-Art Craggy Stone Rim + Elemental Trim
-      ctx.strokeStyle = '#070b16';
-      ctx.lineWidth = 12;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-
-      if (rimPat) {
-        ctx.strokeStyle = rimPat;
-        ctx.lineWidth = 8;
-        ctx.stroke();
+      const baked = this.getOrBakeIslandSprite(isl, islandScale);
+      if (baked) {
+        ctx.drawImage(baked.canvas, baked.ox, baked.oy, baked.w, baked.h);
+      } else {
+        this.tracePoly(ctx, isl.poly, 0);
+        ctx.fillStyle = isl.role === 'BOSS' ? '#1f122b' : '#152039';
+        ctx.fill();
       }
-
-      ctx.strokeStyle = isl.cleared ? '#475569' : ELEMENTS[isl.element].color;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      ctx.restore();
 
       // 2d. Pixel-Art Shrine / Boss Sanctum Center Pedestal
       if (isl.role === 'SHRINE' || isl.role === 'BOSS') {
@@ -2694,9 +2772,17 @@ export class RuneslingerGame implements IGameInstance {
     // 8. Boss Sanctum Off-Screen Edge Waypoint (once NE Boss Bridge unlocks)
     this.drawBossWaypoint(ctx, nowSec);
 
-    // 9. Draggable Island Mini-Radar (throttled per PerformanceProfile cadence, always paints frame 0)
+    // 9. Draggable Island Mini-Radar (throttled & skipped when stationary)
     const minimapInterval = performanceProfile.getMinimapInterval();
-    if (this.minimapFrame % minimapInterval === 0) {
+    if (
+      this.minimapFrame === 0 ||
+      (this.minimapFrame % minimapInterval === 0 &&
+        (this.shrinesDestroyed >= 3 ||
+          Math.abs(this.player.x - this.lastMiniPx) > 6 ||
+          Math.abs(this.player.y - this.lastMiniPy) > 6))
+    ) {
+      this.lastMiniPx = this.player.x;
+      this.lastMiniPy = this.player.y;
       this.drawMiniRadar(nowSec);
     }
     this.minimapFrame++;
@@ -2795,6 +2881,7 @@ export class RuneslingerGame implements IGameInstance {
   }
 
   public refreshSettings(): void {
+    this.clearIslandCache();
     this.syncControlsLegend();
     if (this.touchMounted && this.mountedMoveStyle !== settingsStore.getMobileControlStyle()) {
       this.ensureTouchControlsMounted();
@@ -2802,6 +2889,12 @@ export class RuneslingerGame implements IGameInstance {
       applyTouchLayoutToRoot(this.gctx.touchRoot, 'runeslinger', this.gctx.hudRoot);
     }
     this.minimapFrame = 0;
+    this.lastMiniPx = -99999;
+    this.lastMiniPy = -99999;
+    this.simTick = 0;
+    this.lastWalkableIslandIdx = 0;
+    this.clearIslandCache();
+    this.islandAtlasBaked = false;
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
 
@@ -2809,6 +2902,12 @@ export class RuneslingerGame implements IGameInstance {
     this.viewW = viewW;
     this.viewH = viewH;
     this.minimapFrame = 0;
+    this.lastMiniPx = -99999;
+    this.lastMiniPy = -99999;
+    this.simTick = 0;
+    this.lastWalkableIslandIdx = 0;
+    this.clearIslandCache();
+    this.islandAtlasBaked = false;
     if (this.loop.isPaused()) this.loop.renderOnce();
   }
 
@@ -2817,6 +2916,7 @@ export class RuneslingerGame implements IGameInstance {
     this.victoryCleanup = null;
     this.victorySlowMo = false;
     this.loop.stop();
+    this.clearIslandCache();
     this.gctx.setTouchControlsVisible(false);
     this.clearTouchControlBindings();
     this.input.destroy();

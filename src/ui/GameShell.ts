@@ -1,3 +1,4 @@
+import { livePerfTelemetry } from '../engine/GameLoop';
 import { performanceProfile } from '../engine/PerformanceProfile';
 import { isMobilePlatform } from '../engine/Platform';
 import type { GameRegistryEntry, IGameInstance } from '../engine/types';
@@ -42,6 +43,8 @@ export function mountGameShell(
         <button class="btn btn-glass btn-sm" id="shell-menu-btn" title="Return to Menu">✕ Menu</button>
       </div>
 
+      <div class="fps-badge" id="shell-fps-badge" style="display:none;" aria-live="off">60 FPS</div>
+
       <div class="game-modal-overlay" id="shell-pause-modal" style="display:none;">
         <div class="game-modal-card" style="border-color:${m.accentColor};">
           <h2 class="game-modal-title" style="color:${m.accentColor};">Game Paused</h2>
@@ -77,6 +80,19 @@ export function mountGameShell(
   const pauseModal = root.querySelector<HTMLElement>('#shell-pause-modal')!;
   const pauseControlsGrid = root.querySelector<HTMLElement>('#pause-controls-grid')!;
   const pauseBtn = root.querySelector<HTMLButtonElement>('#shell-pause-btn')!;
+  const fpsBadge = root.querySelector<HTMLElement>('#shell-fps-badge')!;
+
+  const syncFpsVisibility = () => {
+    fpsBadge.style.display = settingsStore.getShowFpsCounter() ? 'block' : 'none';
+  };
+  syncFpsVisibility();
+
+  const unsubFps = livePerfTelemetry.subscribe((snap) => {
+    if (!settingsStore.getShowFpsCounter()) return;
+    fpsBadge.textContent = `${snap.fps} FPS • ${snap.workMs.toFixed(1)}ms`;
+    fpsBadge.classList.toggle('fps-warn', snap.fps < 48 && snap.fps >= 30);
+    fpsBadge.classList.toggle('fps-low', snap.fps < 30);
+  });
 
   let instance: IGameInstance | null = null;
   let closeActiveOverlay: (() => void) | null = null;
@@ -134,6 +150,7 @@ export function mountGameShell(
   });
 
   const unsubSettings = settingsStore.subscribe(() => {
+    syncFpsVisibility();
     renderPauseControls();
     instance?.refreshSettings();
   });
@@ -219,6 +236,7 @@ export function mountGameShell(
       closeActiveOverlay = null;
       unsubSettings();
       unsubPerf();
+      unsubFps();
       window.removeEventListener('resize', resizeCanvas);
       window.removeEventListener('keydown', onKeyDown);
       instance?.destroy();
