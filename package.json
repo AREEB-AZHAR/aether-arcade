@@ -1,7 +1,7 @@
 {
   "name": "aether-arcade",
   "private": true,
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Aether Arcade — Unified Cross-Platform Game Platform (Web, Windows, Android) powered by the reusable AetherEngine.",
   "type": "module",
   "scripts": {

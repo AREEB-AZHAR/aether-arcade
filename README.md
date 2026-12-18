@@ -2,7 +2,7 @@
 
 **One unified codebase. One reusable game engine (`AetherEngine`). Three handcrafted realms playable across Web, Windows, and Android — with live global speedrun leaderboards powered by Firebase.**
 
-**Play Live on Firebase Hosting:** **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** · **Current Release:** `v1.6.0`
+**Play Live on Firebase Hosting:** **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** · **Current Release:** `v1.6.1`
 
 ![Aether Arcade Minimalist Home Screen](docs/screenshots/home-screen.png)
 
@@ -10,7 +10,12 @@
 
 ## Overview & How It Runs
 
-**Aether Arcade** (`v1.6.0`) powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher hosted live at **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)**. Each realm runs on its own dedicated HTML page with a full-bleed gameplay loading screen, pre-baked static world chunk caching & single-pass pixel-art parallax, animated pixel-art hero & enemy tilesets, wall-clock accurate stage timers, 60Hz/90Hz/120Hz interpolated camera & hero rendering, visceral combat juice, sculpted UI controls, platform-aware desktop + mobile inputs, a two-phase slow-motion Victory & FLIP rank-up celebration, and real-time Cloud Firestore leaderboards shared across Web and Android.
+**Aether Arcade** (`v1.6.1`) powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher hosted live at **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)**. Each realm runs on its own dedicated HTML page with a full-bleed gameplay loading screen, pre-baked static world chunk caching & single-pass pixel-art parallax, animated pixel-art hero & enemy tilesets, wall-clock accurate stage timers, 60Hz/90Hz/120Hz interpolated camera & hero rendering, visceral combat juice, sculpted UI controls, platform-aware desktop + mobile inputs, a two-phase slow-motion Victory & FLIP rank-up celebration, and real-time Cloud Firestore leaderboards shared across Web and Android.
+
+### Shimmer-Free Floor Textures & Zero-Overlap Chunk Blitting (`v1.6.1`)
+- **Device-Pixel Camera Snapping (`Camera.ts`)** — Snaps the world-to-device-pixel translation to exact whole physical pixels (`Math.round`), eliminating subpixel floor brick/cobblestone crawling during smooth movement.
+- **Mip-Filtered Chunk Baking & Shared Integer-Edge Blitting (`StaticChunkCache.ts`, `WorldArt.ts`, `RuneslingerGame.ts`)** — Downscaled (`< 1×`) static chunks and Runeslinger island sprites now bake with mip-filtered smoothing, blit onto shared integer device-pixel edges (`dx0..dx1`) with **0px gaps and 0px overlaps**, and apply hardware bilinear filtering at fractional device ratios while keeping foreground sprites razor-sharp.
+- **Seamless Fortress Walls (`ChronoSiegeGame.ts`)** — Renders fortress wall borders using full wall bounds clipped cleanly by chunk canvases so walls never show mid-wall seam lines across `512px` boundaries (`versionCode 4` / `versionName "1.6.1"`).
 
 ### Ultra-Lean 60 FPS Android Engine, Static Chunk Caching & Wall-Clock Timer Fix (`v1.6.0`)
 - **Android WebView Double-FBO Elimination (`MainActivity.java`)** — Switched Capacitor's `WebView` to `View.LAYER_TYPE_NONE` (while keeping `android:hardwareAccelerated="true"` in `AndroidManifest.xml`), eliminating the redundant full-screen offscreen FBO texture copy that caused severe GPU bandwidth stalls on budget/mid Android devices.
@@ -168,7 +173,7 @@ aether-arcade/
 │   ├── build-world-art.mjs                    # Reproducible pixel-art parallax & tile atlas compiler
 │   └── build-victory-banner.mjs               # Reproducible pixel-art CONQUERED crest generator
 ├── src/
-│   ├── version.ts                             # App release version constant (v1.6.0)
+│   ├── version.ts                             # App release version constant (v1.6.1)
 │   ├── firebase/
 │   │   ├── firebaseConfig.ts                  # Firebase Web SDK config + VITE_FIREBASE_* env overrides
 │   │   └── LeaderboardService.ts              # Anonymous Auth, Firestore standings, rank count & cache

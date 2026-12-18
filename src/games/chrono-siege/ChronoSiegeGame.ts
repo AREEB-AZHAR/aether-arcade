@@ -2402,42 +2402,32 @@ export class ChronoSiegeGame implements IGameInstance {
       }
     }
 
-    // 5. Static Fortress Walls & Corner Towers (baked once — zero per-frame CanvasPattern!)
+    // 5. Static Fortress Walls & Corner Towers (full bounds clipped cleanly by chunk canvas — zero mid-wall seams!)
     for (const w of this.world.walls) {
       if (w.x + w.w + 8 < bounds.minX || w.x - 8 > bounds.maxX || w.y + w.h + 8 < bounds.minY || w.y - 8 > bounds.maxY) {
         continue;
       }
-      const leftSkip = Math.max(0, Math.floor((bounds.minX - w.x) / 32) * 32);
-      const topSkip = Math.max(0, Math.floor((bounds.minY - w.y) / 32) * 32);
-      const wx0 = w.x + leftSkip;
-      const wy0 = w.y + topSkip;
-      const wx1 = Math.min(w.x + w.w, Math.ceil(bounds.maxX));
-      const wy1 = Math.min(w.y + w.h, Math.ceil(bounds.maxY));
-      const ww = wx1 - wx0;
-      const wh = wy1 - wy0;
-      if (ww <= 0 || wh <= 0) continue;
-
       ctx.fillStyle = 'rgba(5, 10, 8, 0.58)';
-      ctx.fillRect(wx0 + 4, wy0 + 6, ww, wh);
+      ctx.fillRect(w.x + 4, w.y + 6, w.w, w.h);
 
       const drewWall = worldArt.drawTiledWall(
         ctx,
         'siege',
-        wx0,
-        wy0,
-        ww,
-        wh,
+        w.x,
+        w.y,
+        w.w,
+        w.h,
         SIEGE_TILES.WALL_BODY,
-        topSkip === 0 ? SIEGE_TILES.WALL_CAP : undefined,
+        SIEGE_TILES.WALL_CAP,
         32
       );
       if (!drewWall) {
         ctx.fillStyle = '#1e293b';
-        ctx.fillRect(wx0, wy0, ww, wh);
+        ctx.fillRect(w.x, w.y, w.w, w.h);
       }
       ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
       ctx.lineWidth = 2;
-      ctx.strokeRect(wx0 + 0.5, wy0 + 0.5, ww - 1, wh - 1);
+      ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
     }
 
     for (const ct of this.world.cornerTowers) {

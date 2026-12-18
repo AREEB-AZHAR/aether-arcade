@@ -1195,7 +1195,11 @@ export class RuneslingerGame implements IGameInstance {
     if (!octx) return null;
 
     octx.setTransform(scale, 0, 0, scale, -ox * scale, -oy * scale);
-    octx.imageSmoothingEnabled = false;
+    const downscaling = scale < 0.99;
+    octx.imageSmoothingEnabled = downscaling;
+    if (downscaling) {
+      octx.imageSmoothingQuality = 'medium';
+    }
 
     const cliffPat = worldArt.getPattern(
       octx,
@@ -2460,7 +2464,10 @@ export class RuneslingerGame implements IGameInstance {
       ctx.restore();
     }
 
-    // 2. Pre-Baked Pixel-Art Floating Islands (1 drawImage per visible island — ZERO per-frame polygon CanvasPattern!)
+    // 2. Pre-Baked Pixel-Art Floating Islands (1 drawImage per visible island — anti-shimmer filtered on fractional scales!)
+    const worldM = ctx.getTransform();
+    const islandTexelRatio = (worldM.a || 1) / islandScale;
+    const smoothIslands = Math.abs(islandTexelRatio - Math.round(islandTexelRatio)) > 0.015;
     const islands = this.world.islands;
     for (let i = 0; i < islands.length; i++) {
       const isl = islands[i];
@@ -2475,7 +2482,9 @@ export class RuneslingerGame implements IGameInstance {
 
       const baked = this.getOrBakeIslandSprite(isl, islandScale);
       if (baked) {
+        ctx.imageSmoothingEnabled = smoothIslands;
         ctx.drawImage(baked.canvas, baked.ox, baked.oy, baked.w, baked.h);
+        ctx.imageSmoothingEnabled = false;
       } else {
         this.tracePoly(ctx, isl.poly, 0);
         ctx.fillStyle = isl.role === 'BOSS' ? '#1f122b' : '#152039';

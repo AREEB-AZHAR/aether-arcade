@@ -101,12 +101,14 @@ export class Camera {
     const scale = this.computeScale(viewW, viewH);
     const rx = this.getRenderX(alpha);
     const ry = this.getRenderY(alpha);
-    ctx.translate(
-      Math.round(viewW / 2 + this.offsetX),
-      Math.round(viewH / 2 + this.offsetY)
-    );
-    ctx.scale(scale, scale);
-    ctx.translate(-rx, -ry);
+    const base = ctx.getTransform();
+    const dpr = base.a || 1;
+    const totalScale = scale * dpr;
+    // Snap world-to-device-pixel translation to exact whole physical pixels so floor tiles
+    // and static chunks shift cleanly without subpixel shimmering or seam jitter.
+    const tx = Math.round(dpr * (viewW * 0.5 + this.offsetX - rx * scale));
+    const ty = Math.round(dpr * (viewH * 0.5 + this.offsetY - ry * scale));
+    ctx.setTransform(totalScale, 0, 0, totalScale, tx, ty);
     return scale;
   }
 
