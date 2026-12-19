@@ -1,3 +1,4 @@
+import { performanceProfile } from './PerformanceProfile';
 import { clamp } from './Physics';
 
 export interface VisibleBounds {
@@ -12,6 +13,7 @@ export interface VisibleBounds {
  * - Aim-Lead smooth interpolation
  * - Virtual 720p viewport scaling for Web / Windows / Android landscape parity
  * - Exponential spring-damper trauma shake
+ * - Zero-allocation scalar transform tracking (zero ctx.getTransform() / DOMMatrix allocations)
  * - Zero-allocation frustum bounds helper for off-screen rendering & AI culling
  */
 export class Camera {
@@ -20,6 +22,11 @@ export class Camera {
   public prevX = 0;
   public prevY = 0;
   public zoom = 1;
+  /** Scalar transform values written by applyTransform() for zero-allocation consumers */
+  public lastDpr = 1;
+  public lastTotalScale = 1;
+  public lastTx = 0;
+  public lastTy = 0;
   private shakeTrauma = 0;
   private offsetX = 0;
   private offsetY = 0;
@@ -101,13 +108,16 @@ export class Camera {
     const scale = this.computeScale(viewW, viewH);
     const rx = this.getRenderX(alpha);
     const ry = this.getRenderY(alpha);
-    const base = ctx.getTransform();
-    const dpr = base.a || 1;
+    const dpr = performanceProfile.getCanvasDpr();
     const totalScale = scale * dpr;
     // Snap world-to-device-pixel translation to exact whole physical pixels so floor tiles
     // and static chunks shift cleanly without subpixel shimmering or seam jitter.
     const tx = Math.round(dpr * (viewW * 0.5 + this.offsetX - rx * scale));
     const ty = Math.round(dpr * (viewH * 0.5 + this.offsetY - ry * scale));
+    this.lastDpr = dpr;
+    this.lastTotalScale = totalScale;
+    this.lastTx = tx;
+    this.lastTy = ty;
     ctx.setTransform(totalScale, 0, 0, totalScale, tx, ty);
     return scale;
   }

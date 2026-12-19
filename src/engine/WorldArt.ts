@@ -327,8 +327,6 @@ class WorldArtManager {
     if (!img) return false;
 
     const tileSize = WorldArtManager.TILE_SIZE;
-    const downscaling = ctx.getTransform().a < 0.99;
-    if (!downscaling && ctx.imageSmoothingEnabled) ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
       img,
       col * tileSize,
@@ -419,8 +417,9 @@ class WorldArtManager {
     const capPat = topCapTile ? this.getPattern(ctx, atlas, topCapTile[0], topCapTile[1], scale) : null;
 
     if (bodyPat && (!topCapTile || capPat)) {
-      const downscaling = ctx.getTransform().a < 0.99;
-      if (!downscaling && ctx.imageSmoothingEnabled) ctx.imageSmoothingEnabled = false;
+      if (ctx.imageSmoothingEnabled) {
+        // Respect caller's smoothing state (mip-filtered when baking < 1x chunks, crisp otherwise)
+      }
 
       if (capPat) {
         const capH = Math.min(step, rh);

@@ -536,6 +536,164 @@ export class InputManager {
     };
   }
 
+  /**
+   * Brawl-Stars-style Auto-Target SHOOT button:
+   * - Tap or hold: fires immediately on touch-down at the nearest enemy (no release delay!).
+   * - Drag > 22px off center: smoothly switches to manual directional aim override via
+   *   `this.touch.aimX / aimY` and sets `this.touch.aiming = true` so players can still
+   *   rocket-jump downward or shoot past shields whenever they want.
+   */
+  public bindShootButton(
+    el: HTMLElement,
+    callbacks: {
+      onPress: () => void;
+      onRelease?: () => void;
+      onDragStart?: () => void;
+    }
+  ): () => void {
+    const dragThreshold = 22;
+    let activeTouchId: number | null = null;
+    let activePointerId: number | null = null;
+    let cx = 0;
+    let cy = 0;
+    let dragged = false;
+
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      cx = r.left + r.width / 2;
+      cy = r.top + r.height / 2;
+    };
+
+    const updateDrag = (clientX: number, clientY: number) => {
+      const dx = clientX - cx;
+      const dy = clientY - cy;
+      const len = Math.hypot(dx, dy);
+      if (len >= dragThreshold) {
+        if (!dragged) {
+          dragged = true;
+          el.classList.add('aiming-manual');
+          callbacks.onDragStart?.();
+        }
+        this.touch.aimX = dx / len;
+        this.touch.aimY = dy / len;
+        this.touch.aiming = true;
+        this.mouse.active = false;
+      } else if (dragged) {
+        this.touch.aimX = dx / Math.max(1, len);
+        this.touch.aimY = dy / Math.max(1, len);
+        this.touch.aiming = len > 6;
+      }
+    };
+
+    const finish = () => {
+      const wasActive = activeTouchId !== null || activePointerId !== null;
+      activeTouchId = null;
+      activePointerId = null;
+      dragged = false;
+      el.classList.remove('pressed', 'aiming-manual');
+      this.touch.aiming = false;
+      if (wasActive) {
+        callbacks.onRelease?.();
+      }
+    };
+
+    const unsubs: Array<() => void> = [];
+
+    unsubs.push(
+      this.addListener(
+        el,
+        'touchstart',
+        (e) => {
+          if (el.dataset.editing === 'true') return;
+          const te = e as TouchEvent;
+          te.preventDefault();
+          const t = te.changedTouches[0];
+          if (!t) return;
+          activeTouchId = t.identifier;
+          dragged = false;
+          this.mouse.active = false;
+          this.touch.aiming = false;
+          measure();
+          el.classList.add('pressed');
+          callbacks.onPress();
+        },
+        { passive: false }
+      )
+    );
+
+    unsubs.push(
+      this.addListener(
+        el,
+        'touchmove',
+        (e) => {
+          if (el.dataset.editing === 'true') return;
+          const te = e as TouchEvent;
+          te.preventDefault();
+          for (const t of Array.from(te.changedTouches)) {
+            if (t.identifier === activeTouchId) {
+              updateDrag(t.clientX, t.clientY);
+            }
+          }
+        },
+        { passive: false }
+      )
+    );
+
+    const onTouchEnd = (e: Event) => {
+      const te = e as TouchEvent;
+      for (const t of Array.from(te.changedTouches)) {
+        if (t.identifier === activeTouchId) {
+          finish();
+        }
+      }
+    };
+    unsubs.push(this.addListener(el, 'touchend', onTouchEnd));
+    unsubs.push(this.addListener(el, 'touchcancel', onTouchEnd));
+
+    // Non-touch pointer fallback (desktop/emulator testing without double-firing on touch)
+    unsubs.push(
+      this.addListener(el, 'pointerdown', (e) => {
+        const pe = e as PointerEvent;
+        if (pe.pointerType === 'touch' || el.dataset.editing === 'true') return;
+        pe.preventDefault();
+        activePointerId = pe.pointerId;
+        dragged = false;
+        this.mouse.active = false;
+        this.touch.aiming = false;
+        el.setPointerCapture?.(pe.pointerId);
+        measure();
+        el.classList.add('pressed');
+        callbacks.onPress();
+      })
+    );
+
+    unsubs.push(
+      this.addListener(el, 'pointermove', (e) => {
+        const pe = e as PointerEvent;
+        if (pe.pointerType === 'touch' || pe.pointerId !== activePointerId) return;
+        if (el.dataset.editing === 'true') return;
+        pe.preventDefault();
+        updateDrag(pe.clientX, pe.clientY);
+      })
+    );
+
+    const onPointerEnd = (e: Event) => {
+      const pe = e as PointerEvent;
+      if (pe.pointerType === 'touch' || pe.pointerId !== activePointerId) return;
+      if (el.hasPointerCapture?.(pe.pointerId)) {
+        el.releasePointerCapture(pe.pointerId);
+      }
+      finish();
+    };
+    unsubs.push(this.addListener(el, 'pointerup', onPointerEnd));
+    unsubs.push(this.addListener(el, 'pointercancel', onPointerEnd));
+
+    return () => {
+      if (activeTouchId !== null || activePointerId !== null) finish();
+      for (const fn of unsubs) fn();
+    };
+  }
+
   public destroy(): void {
     for (const fn of Array.from(this.cleanups)) fn();
     this.cleanups.clear();

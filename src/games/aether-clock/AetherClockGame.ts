@@ -11,10 +11,12 @@ import {
 } from '../../engine/CombatJuice';
 import {
   drawTargetLockReticle,
+  findNearestTarget,
   isEnemyEngageable,
   resolveAimAssist,
   snap8Direction,
   type AimCandidate,
+  type VisibleBounds,
 } from '../../engine/CombatUtils';
 import { GameLoop } from '../../engine/GameLoop';
 import { HERO_FRAMES } from '../../engine/HeroTileset';
@@ -194,6 +196,7 @@ export class AetherClockGame implements IGameInstance {
   private touchAimHoldTime = 0;
   private touchAimFireCd = 0;
   private touchAimFiredOnHold = false;
+  private touchShootHeld = false;
   private lockedTarget: AimCandidate | null = null;
   private aimCandidatePool: AimCandidate[] = Array.from({ length: 12 }, () => ({
     x: 0,
@@ -218,8 +221,12 @@ export class AetherClockGame implements IGameInstance {
     scaleY: 1,
   };
   private smelterHeatGrad: CanvasGradient | null = null;
-  private staticChunks = new StaticChunkCache(512, 8);
+  private staticChunks = new StaticChunkCache(512, 24);
   private staticAtlasBaked = false;
+  private chunkBoundsScratch: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private renderBoundsScratch: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private chunkTransformScratch = { totalScale: 1, tx: 0, ty: 0 };
+  private readonly citadelStaticBounds: VisibleBounds = { minX: -1040, maxX: 1540, minY: -700, maxY: 610 };
   private phaseGates: Platform[] = [];
   private lastMiniPx = -99999;
   private lastMiniPy = -99999;
@@ -380,6 +387,7 @@ export class AetherClockGame implements IGameInstance {
     this.touchAimWasDragged = false;
     this.touchAimHoldTime = 0;
     this.touchAimFiredOnHold = false;
+    this.touchShootHeld = false;
     this.gctx.touchRoot.innerHTML = '';
   }
 
@@ -396,13 +404,13 @@ export class AetherClockGame implements IGameInstance {
     this.mountedMoveStyle = desiredStyle;
     this.gctx.touchRoot.innerHTML = `
       ${createMoveControlMarkup(desiredStyle, 'ac-t-move', 'moveStick', '8-WAY')}
-      <div id="ac-t-aim" data-control-id="aimStick" class="touch-stick aim-stick"><span class="stick-label" style="color:#fde68a;">MUSKET</span><div class="stick-knob"></div></div>
+      <button id="ac-t-shoot" data-control-id="aimStick" class="touch-btn round shoot-btn" aria-label="Shoot Nearest Enemy"><span class="shoot-icon">◎</span><span class="shoot-label">SHOOT</span></button>
       <button id="ac-t-jump" data-control-id="jump" class="touch-btn round" style="background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">JUMP</button>
       <button id="ac-t-dash" data-control-id="dash" class="touch-btn round" style="background:linear-gradient(135deg,#0284c7,#38bdf8);border-color:#bae6fd;">DASH</button>
       <button id="ac-t-slash" data-control-id="slash" class="touch-btn round" style="border-color:#fef08a;">RAPIER</button>
     `;
     const moveControl = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-move');
-    const aimStick = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-aim');
+    const shootBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-shoot');
     const jump = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-jump');
     const dash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-dash');
     const slash = this.gctx.touchRoot.querySelector<HTMLElement>('#ac-t-slash');
@@ -416,45 +424,30 @@ export class AetherClockGame implements IGameInstance {
           : this.input.bindVirtualStick(moveControl, 'move')
       );
     }
-    if (aimStick) {
+    if (shootBtn) {
       this.touchCleanups.push(
-        this.input.bindVirtualStick(aimStick, 'aim', () => {
-          if (!this.started || this.over || this.loop.isPaused()) {
+        this.input.bindShootButton(shootBtn, {
+          onPress: () => {
+            if (!this.started || this.over || this.loop.isPaused()) return;
+            this.touchShootHeld = true;
+            this.touchAimWasDragged = false;
+            this.touchAimHoldTime = 0;
+            this.touchAimFireCd = 0.34;
+            this.touchAimFiredOnHold = true;
+            this.aimAtNearestEnemy();
+            this.fireFlintlock();
+          },
+          onDragStart: () => {
+            this.touchAimWasDragged = true;
+          },
+          onRelease: () => {
+            this.touchShootHeld = false;
             this.touchAimWasDragged = false;
             this.touchAimHoldTime = 0;
             this.touchAimFiredOnHold = false;
-            return;
-          }
-          // Quick tap auto-aims & fires immediately; short flick-drag fires along exact dragged vector.
-          // Sustained hold-drag already fired on cadence so lifting does not waste an extra shell.
-          if (!this.touchAimFiredOnHold) {
-            this.updateAimVector(this.touchAimWasDragged);
-            this.fireFlintlock();
-          }
-          this.touchAimWasDragged = false;
-          this.touchAimHoldTime = 0;
-          this.touchAimFiredOnHold = false;
+          },
         })
       );
-      const onAimStart = () => {
-        if (aimStick.dataset.editing === 'true') return;
-        this.input.mouse.active = false;
-        this.touchAimWasDragged = false;
-        this.touchAimHoldTime = 0;
-        this.touchAimFiredOnHold = false;
-      };
-      const onAimMove = () => {
-        if (aimStick.dataset.editing === 'true') return;
-        if (this.input.touch.aiming) {
-          this.touchAimWasDragged = true;
-        }
-      };
-      aimStick.addEventListener('touchstart', onAimStart, { passive: true });
-      aimStick.addEventListener('touchmove', onAimMove, { passive: true });
-      this.touchCleanups.push(() => {
-        aimStick.removeEventListener('touchstart', onAimStart);
-        aimStick.removeEventListener('touchmove', onAimMove);
-      });
     }
     if (jump) {
       this.touchCleanups.push(
@@ -878,6 +871,43 @@ export class AetherClockGame implements IGameInstance {
 
   private bufferJump(): void {
     this.player.jumpBuffer = 0.14;
+  }
+
+  /** Pure nearest-enemy auto-lock with LOS check for the instant 1-tap mobile SHOOT button. */
+  private aimAtNearestEnemy(): void {
+    const p = this.player;
+    const tightBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 24);
+    const candidates = this.aimCandidatesActive;
+    candidates.length = 0;
+    let count = 0;
+    for (let i = 0; i < this.world.enemies.length; i++) {
+      const e = this.world.enemies[i];
+      if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, tightBounds)) continue;
+      if (!hasLineOfSight(p.x, p.y - 2, e.x, e.y - 4, this.solidWalls)) continue;
+      let slot = this.aimCandidatePool[count];
+      if (!slot) {
+        slot = { x: 0, y: 0, priority: 1, radius: 26 };
+        this.aimCandidatePool[count] = slot;
+      }
+      slot.x = e.x;
+      slot.y = e.y - 4;
+      slot.priority = 1;
+      slot.radius = e.type === 'automaton' ? 30 : 24;
+      candidates.push(slot);
+      count++;
+    }
+
+    const nearest = findNearestTarget(p.x, p.y, candidates, MAX_BULLET_RANGE);
+    if (nearest) {
+      p.aimX = nearest.aimX;
+      p.aimY = nearest.aimY;
+      this.lockedTarget = nearest.lockedTarget;
+      p.facing = p.aimX >= 0 ? 1 : -1;
+    } else {
+      p.aimX = p.facing;
+      p.aimY = 0;
+      this.lockedTarget = null;
+    }
   }
 
   private updateAimVector(forceManualStick = false): void {
@@ -1387,18 +1417,15 @@ export class AetherClockGame implements IGameInstance {
     // Update magnetic pickup orbs
     this.orbs.update(dt, p.x, p.y, 145, 26, this.onCollectOrb);
 
-    // Resolve Desktop Manual Aim OR Mobile Aim-Assist (20Hz scan cadence on touch) + Right Stick Fire
+    // Resolve Desktop Manual Aim OR Mobile Aim-Assist (20Hz scan cadence on touch) + Hold-to-Shoot
     if (this.input.mouse.active || this.input.touch.aiming || this.simTick % 3 === 0) {
       this.updateAimVector(false);
     }
-    if (this.input.touch.aiming) {
-      this.touchAimWasDragged = true;
-      this.touchAimHoldTime += dt;
-      if (this.touchAimHoldTime >= 0.22 && this.touchAimFireCd <= 0 && p.shells > 0) {
-        this.fireFlintlock();
-        this.touchAimFiredOnHold = true;
-        this.touchAimFireCd = 0.34;
-      }
+    if ((this.touchShootHeld || this.input.touch.aiming) && this.touchAimFireCd <= 0 && p.shells > 0) {
+      if (!this.input.touch.aiming) this.aimAtNearestEnemy();
+      this.fireFlintlock();
+      this.touchAimFiredOnHold = true;
+      this.touchAimFireCd = 0.34;
     }
 
     // 2.5D Platformer Look-Ahead (bias up when grounded, look down when falling)
@@ -2163,7 +2190,17 @@ export class AetherClockGame implements IGameInstance {
     // Batch nearest-neighbor pixel rendering once for the entire world pass
     ctx.imageSmoothingEnabled = false;
 
-    const bounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 120, renderAlpha);
+    const rawBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 0, renderAlpha);
+    const chunkBounds = this.chunkBoundsScratch;
+    chunkBounds.minX = rawBounds.minX;
+    chunkBounds.maxX = rawBounds.maxX;
+    chunkBounds.minY = rawBounds.minY;
+    chunkBounds.maxY = rawBounds.maxY;
+    const bounds = this.renderBoundsScratch;
+    bounds.minX = rawBounds.minX - 120;
+    bounds.maxX = rawBounds.maxX + 120;
+    bounds.minY = rawBounds.minY - 120;
+    bounds.maxY = rawBounds.maxY + 120;
     const isLowTier = performanceProfile.getTier() === 'low';
 
     // Re-bake static chunks once when the pixel-art atlas finishes async decode
@@ -2172,8 +2209,19 @@ export class AetherClockGame implements IGameInstance {
       this.staticAtlasBaked = true;
     }
 
-    // 1-4. Pre-Baked Static World Chunks (2-4 fast drawImage blits instead of 70+ pattern/stroke/text calls!)
-    this.staticChunks.drawVisible(ctx, bounds, (octx, cb) => this.bakeStaticChunk(octx, cb));
+    const chunkTf = this.chunkTransformScratch;
+    chunkTf.totalScale = this.camera.lastTotalScale;
+    chunkTf.tx = this.camera.lastTx;
+    chunkTf.ty = this.camera.lastTy;
+
+    // 1-4. Pre-Baked Static World Chunks (zero thrashing, zero DOMMatrix, zero off-map allocations!)
+    this.staticChunks.drawVisible(
+      ctx,
+      chunkBounds,
+      (octx, cb) => this.bakeStaticChunk(octx, cb),
+      chunkTf,
+      this.citadelStaticBounds
+    );
 
     // Dynamic torches & bubbling smelter lava
     this.renderDynamicRoomEffects(ctx, bounds, nowSec, isLowTier);

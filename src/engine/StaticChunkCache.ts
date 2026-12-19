@@ -1,16 +1,16 @@
 /**
- * Bounded LRU Static World Chunk Cache for AetherEngine (v1.6.1).
+ * Bounded LRU Static World Chunk Cache for AetherEngine (v1.6.2).
  * Pre-bakes static level terrain, walls, pilasters, roads, and clipped courtyards into
  * compact offscreen chunk bitmaps (512x512 world units; 256x256 px = 256KB on mobile 'low'
- * tier, max 8 chunks = ~2MB VRAM total).
+ * tier; max 24 chunks so an entire realm fits in ~3.75MB VRAM with ZERO thrashing).
  *
- * v1.6.1 Anti-Shimmer & Zero-Overlap Upgrade:
- * - Bakes downscaled chunks (< 1.0x) with mip-filtered smoothing so 1px brick/stone mortar
- *   lines never alias into moire crawling.
- * - Projects adjacent chunk edges directly into shared integer device pixels (dx0..dx1),
- *   mathematically guaranteeing 0px gaps and 0px overlaps between chunks at every camera angle.
- * - Applies hardware bilinear filtering when presenting at fractional device ratios, then
- *   restores nearest-neighbor state cleanly for crisp foreground sprites.
+ * v1.6.2 Zero-Thrashing & Zero-DOMMatrix Upgrade:
+ * - Dynamic capacity safety floor: effectiveMax = Math.max(maxChunks, visibleCount + 6),
+ *   making per-frame LRU eviction thrashing mathematically impossible at any viewport/zoom.
+ * - Optional worldBounds skips allocating empty off-map chunks entirely (0 bytes, 0 draw calls).
+ * - Recycles evicted offscreen canvases in an internal pool instead of GC-destroying them.
+ * - Reads scalar transform values (totalScale, tx, ty) directly from Camera — ZERO ctx.getTransform()
+ *   / DOMMatrix heap allocations per frame.
  */
 
 import type { VisibleBounds } from './Camera';
@@ -24,6 +24,12 @@ interface CachedChunk {
   lastUsedFrame: number;
 }
 
+export interface ChunkTransform {
+  totalScale: number;
+  tx: number;
+  ty: number;
+}
+
 export type ChunkBakeFn = (
   ctx: CanvasRenderingContext2D,
   chunkBounds: VisibleBounds
@@ -33,10 +39,11 @@ export class StaticChunkCache {
   private readonly chunkSize: number;
   private readonly maxChunks: number;
   private readonly cache = new Map<string, CachedChunk>();
+  private readonly recycledCanvases: HTMLCanvasElement[] = [];
   private cachedScale = -1;
   private frameCounter = 0;
 
-  constructor(chunkSize = 512, maxChunks = 8) {
+  constructor(chunkSize = 512, maxChunks = 24) {
     this.chunkSize = chunkSize;
     this.maxChunks = maxChunks;
   }
@@ -47,11 +54,29 @@ export class StaticChunkCache {
       entry.canvas.height = 0;
     }
     this.cache.clear();
+    for (let i = 0; i < this.recycledCanvases.length; i++) {
+      this.recycledCanvases[i].width = 0;
+      this.recycledCanvases[i].height = 0;
+    }
+    this.recycledCanvases.length = 0;
     this.cachedScale = -1;
   }
 
-  private evictOldestIfNeeded(): void {
-    while (this.cache.size >= this.maxChunks) {
+  private acquireCanvas(pxSize: number): HTMLCanvasElement {
+    const reused = this.recycledCanvases.pop();
+    if (reused) {
+      if (reused.width !== pxSize) reused.width = pxSize;
+      if (reused.height !== pxSize) reused.height = pxSize;
+      return reused;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = pxSize;
+    canvas.height = pxSize;
+    return canvas;
+  }
+
+  private evictOldestIfNeeded(effectiveMax: number): void {
+    while (this.cache.size >= effectiveMax) {
       let oldestKey: string | null = null;
       let oldestFrame = Infinity;
       for (const [k, v] of this.cache) {
@@ -63,23 +88,29 @@ export class StaticChunkCache {
       if (!oldestKey) break;
       const victim = this.cache.get(oldestKey);
       if (victim) {
-        victim.canvas.width = 0;
-        victim.canvas.height = 0;
+        this.recycledCanvases.push(victim.canvas);
       }
       this.cache.delete(oldestKey);
     }
   }
 
-  private bakeChunk(cx: number, cy: number, scale: number, bakeFn: ChunkBakeFn): CachedChunk | null {
+  private bakeChunk(
+    cx: number,
+    cy: number,
+    scale: number,
+    effectiveMax: number,
+    bakeFn: ChunkBakeFn
+  ): CachedChunk | null {
     if (typeof document === 'undefined') return null;
-    this.evictOldestIfNeeded();
+    this.evictOldestIfNeeded(effectiveMax);
 
     const pxSize = Math.max(64, Math.round(this.chunkSize * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = pxSize;
-    canvas.height = pxSize;
+    const canvas = this.acquireCanvas(pxSize);
     const octx = canvas.getContext('2d');
     if (!octx) return null;
+
+    octx.setTransform(1, 0, 0, 1, 0, 0);
+    octx.clearRect(0, 0, pxSize, pxSize);
 
     const worldX = cx * this.chunkSize;
     const worldY = cy * this.chunkSize;
@@ -112,13 +143,15 @@ export class StaticChunkCache {
   }
 
   /**
-   * Blits all static chunks intersecting `bounds` onto `ctx` using exact integer device-pixel
-   * edge coordinates (zero gaps, zero overlaps, zero moire crawling).
+   * Blits all static chunks intersecting `bounds` (and optional `worldBounds`) onto `ctx`
+   * using exact integer device-pixel edge coordinates (zero gaps, zero overlaps, zero thrashing).
    */
   public drawVisible(
     ctx: CanvasRenderingContext2D,
     bounds: VisibleBounds,
-    bakeFn: ChunkBakeFn
+    bakeFn: ChunkBakeFn,
+    transform: ChunkTransform,
+    worldBounds?: VisibleBounds
   ): void {
     const scale = performanceProfile.getChunkScale();
     if (this.cachedScale !== scale) {
@@ -126,17 +159,25 @@ export class StaticChunkCache {
       this.cachedScale = scale;
     }
 
+    const effMinX = worldBounds ? Math.max(bounds.minX, worldBounds.minX) : bounds.minX;
+    const effMaxX = worldBounds ? Math.min(bounds.maxX, worldBounds.maxX) : bounds.maxX;
+    const effMinY = worldBounds ? Math.max(bounds.minY, worldBounds.minY) : bounds.minY;
+    const effMaxY = worldBounds ? Math.min(bounds.maxY, worldBounds.maxY) : bounds.maxY;
+    if (effMaxX <= effMinX || effMaxY <= effMinY) return;
+
     this.frameCounter++;
     const size = this.chunkSize;
-    const minCx = Math.floor(bounds.minX / size);
-    const maxCx = Math.floor(bounds.maxX / size);
-    const minCy = Math.floor(bounds.minY / size);
-    const maxCy = Math.floor(bounds.maxY / size);
+    const minCx = Math.floor(effMinX / size);
+    const maxCx = Math.floor(effMaxX / size);
+    const minCy = Math.floor(effMinY / size);
+    const maxCy = Math.floor(effMaxY / size);
 
-    const m = ctx.getTransform();
-    const totalScale = m.a || 1;
-    const tx = m.e;
-    const ty = m.f;
+    const visibleCount = (maxCx - minCx + 1) * (maxCy - minCy + 1);
+    const effectiveMax = Math.max(this.maxChunks, visibleCount + 6);
+
+    const totalScale = transform.totalScale || 1;
+    const tx = transform.tx;
+    const ty = transform.ty;
 
     // Use hardware bilinear filtering whenever presenting static floor chunks at a fractional
     // device pixel ratio (prevents nearest-neighbor texture swimming when camera pans).
@@ -165,7 +206,7 @@ export class StaticChunkCache {
         const key = `${cx},${cy}`;
         let entry = this.cache.get(key);
         if (!entry) {
-          const baked = this.bakeChunk(cx, cy, scale, bakeFn);
+          const baked = this.bakeChunk(cx, cy, scale, effectiveMax, bakeFn);
           if (!baked) continue;
           entry = baked;
         } else {

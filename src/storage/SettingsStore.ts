@@ -57,13 +57,13 @@ export const GAME_KEYBIND_DEFS: Record<GameId, KeybindDefinition[]> = {
 export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
   runeslinger: [
     { id: 'moveStick', label: 'Move Stick', defaultPlacement: { xPct: 0.13, yPct: 0.72, scale: 1 } },
-    { id: 'aimStick', label: 'Aim & Fire Stick', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
+    { id: 'aimStick', label: 'Shoot Button', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
     { id: 'dash', label: 'Dash Button', defaultPlacement: { xPct: 0.75, yPct: 0.6, scale: 1 } },
     { id: 'minimap', label: 'Island Radar Map', defaultPlacement: { xPct: 0.08, yPct: 0.87, scale: 1 } },
   ],
   'aether-clock': [
     { id: 'moveStick', label: '8-Way Move Stick', defaultPlacement: { xPct: 0.13, yPct: 0.72, scale: 1 } },
-    { id: 'aimStick', label: 'Aim & Musket Stick', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
+    { id: 'aimStick', label: 'Shoot Button', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
     { id: 'jump', label: 'Jump', defaultPlacement: { xPct: 0.74, yPct: 0.82, scale: 1.02 } },
     { id: 'dash', label: 'Dash / Phase', defaultPlacement: { xPct: 0.74, yPct: 0.56, scale: 0.96 } },
     { id: 'slash', label: 'Rapier', defaultPlacement: { xPct: 0.625, yPct: 0.76, scale: 0.92 } },
@@ -71,7 +71,7 @@ export const GAME_TOUCH_DEFS: Record<GameId, TouchControlDefinition[]> = {
   ],
   'chrono-siege': [
     { id: 'moveStick', label: 'Move Stick', defaultPlacement: { xPct: 0.13, yPct: 0.72, scale: 1 } },
-    { id: 'aimStick', label: 'Aim & Launch Stick', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
+    { id: 'aimStick', label: 'Shoot Button', defaultPlacement: { xPct: 0.87, yPct: 0.72, scale: 1 } },
     { id: 'yank', label: 'Yank Recall', defaultPlacement: { xPct: 0.725, yPct: 0.77, scale: 1 } },
     { id: 'roll', label: 'Dodge Roll', defaultPlacement: { xPct: 0.735, yPct: 0.5, scale: 0.95 } },
     { id: 'trap', label: 'Spike Trap', defaultPlacement: { xPct: 0.62, yPct: 0.8, scale: 0.9 } },

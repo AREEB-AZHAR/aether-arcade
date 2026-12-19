@@ -1,3 +1,4 @@
+import { performanceProfile } from './PerformanceProfile';
 import { settingsStore } from '../storage/SettingsStore';
 import { enemyTileset, type EnemySpriteKey } from './EnemyTileset';
 import { HERO_FRAMES, heroTileset, type HeroSpriteVariant } from './HeroTileset';
@@ -60,8 +61,11 @@ export function drawDetectionRange(
   ctx.save();
   ctx.beginPath();
   ctx.arc(x, y, range, 0, Math.PI * 2);
-  ctx.fillStyle = alerted ? 'rgba(244, 63, 94, 0.045)' : 'rgba(148, 163, 184, 0.02)';
-  ctx.fill();
+  // Skip giant alpha-blended interior fills on mobile 'low' tier to protect TBDR GPU fill-rate
+  if (performanceProfile.getTier() !== 'low') {
+    ctx.fillStyle = alerted ? 'rgba(244, 63, 94, 0.045)' : 'rgba(148, 163, 184, 0.02)';
+    ctx.fill();
+  }
 
   ctx.strokeStyle = alerted ? 'rgba(251, 113, 133, 0.42)' : idleColor;
   ctx.globalAlpha = alerted ? 0.68 : 0.22;

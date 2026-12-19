@@ -10,6 +10,7 @@ import {
 } from '../../engine/CombatJuice';
 import {
   drawTargetLockReticle,
+  findNearestTarget,
   isEnemyEngageable,
   resolveAimAssist,
   type AimCandidate,
@@ -468,11 +469,11 @@ export class RuneslingerGame implements IGameInstance {
 
     this.gctx.touchRoot.innerHTML = `
       ${createMoveControlMarkup(moveStyle, 'rs-touch-move', 'moveStick')}
-      <div id="rs-touch-aim" data-control-id="aimStick" class="touch-stick aim-stick"><div class="stick-knob"></div></div>
+      <button id="rs-touch-shoot" data-control-id="aimStick" class="touch-btn round shoot-btn" aria-label="Shoot Nearest Enemy"><span class="shoot-icon">◎</span><span class="shoot-label">SHOOT</span></button>
       <button id="rs-touch-dash" data-control-id="dash" class="touch-btn round" style="background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">DASH</button>
     `;
     const moveControl = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-move');
-    const aimStick = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-aim');
+    const shootBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-shoot');
     const dashBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#rs-touch-dash');
 
     if (moveControl) {
@@ -483,36 +484,24 @@ export class RuneslingerGame implements IGameInstance {
       this.touchCleanups.push(unbindMove);
     }
 
-    if (aimStick) {
-      this.touchCleanups.push(this.input.bindVirtualStick(aimStick, 'aim'));
-      let aimTouchId: number | null = null;
-      const onAimStart = (e: Event) => {
-        if (aimStick.dataset.editing === 'true') return;
-        const te = e as TouchEvent;
-        const t = te.changedTouches[0];
-        if (t) aimTouchId = t.identifier;
-        this.touchAimStickHeld = true;
-        this.touchTapCastTimer = 0.16;
-        this.input.mouse.active = false;
-      };
-      const onAimEnd = (e: Event) => {
-        const te = e as TouchEvent;
-        for (let i = 0; i < te.changedTouches.length; i++) {
-          if (te.changedTouches[i].identifier === aimTouchId) {
-            aimTouchId = null;
+    if (shootBtn) {
+      this.touchCleanups.push(
+        this.input.bindShootButton(shootBtn, {
+          onPress: () => {
+            if (!this.started || this.over || this.loop.isPaused()) return;
+            this.touchAimStickHeld = true;
+            this.touchTapCastTimer = 0.16;
+            this.aimAtNearestEnemy();
+            if (this.player.fireCd <= 0) {
+              this.castPlayerSpell();
+              this.touchTapCastTimer = 0;
+            }
+          },
+          onRelease: () => {
             this.touchAimStickHeld = false;
-            break;
-          }
-        }
-      };
-      aimStick.addEventListener('touchstart', onAimStart, { passive: true });
-      aimStick.addEventListener('touchend', onAimEnd, { passive: true });
-      aimStick.addEventListener('touchcancel', onAimEnd, { passive: true });
-      this.touchCleanups.push(() => {
-        aimStick.removeEventListener('touchstart', onAimStart);
-        aimStick.removeEventListener('touchend', onAimEnd);
-        aimStick.removeEventListener('touchcancel', onAimEnd);
-      });
+          },
+        })
+      );
     }
 
     this.touchDashBtn = dashBtn;
@@ -1330,6 +1319,39 @@ export class RuneslingerGame implements IGameInstance {
     }
   }
 
+  /** Pure nearest-enemy auto-lock for the instant 1-tap/hold mobile SHOOT button. */
+  private aimAtNearestEnemy(): void {
+    const p = this.player;
+    this.aimCandidates.length = 0;
+    let count = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, this.engageBounds)) continue;
+      let slot: PooledAimCandidate;
+      if (count < this.aimCandidatePool.length) {
+        slot = this.aimCandidatePool[count];
+      } else {
+        slot = { x: 0, y: 0, priority: 1, radius: 16, enemy: null };
+        this.aimCandidatePool.push(slot);
+      }
+      slot.x = e.x;
+      slot.y = e.y;
+      slot.radius = e.radius;
+      slot.priority = 1;
+      slot.enemy = e;
+      this.aimCandidates.push(slot);
+      count++;
+    }
+    const nearest = findNearestTarget(p.x, p.y, this.aimCandidates, MAX_PLAYER_PROJ_DIST);
+    if (nearest) {
+      p.aimX = nearest.aimX;
+      p.aimY = nearest.aimY;
+      this.lockedEnemy = nearest.lockedTarget ? (nearest.lockedTarget as PooledAimCandidate).enemy : null;
+    } else {
+      this.lockedEnemy = null;
+    }
+  }
+
   private getEnemyContactDamage(type: Enemy['type']): number {
     if (type === 'BOSS') return 30;
     if (type === 'WARDEN') return 28;
@@ -1501,6 +1523,9 @@ export class RuneslingerGame implements IGameInstance {
       ? this.input.touch.aiming || this.touchAimStickHeld || this.touchTapCastTimer > 0
       : this.input.mouse.leftDown;
     if (wantsCast && p.fireCd <= 0) {
+      if (usingTouchInput && !this.input.touch.aiming) {
+        this.aimAtNearestEnemy();
+      }
       this.castPlayerSpell();
       this.touchTapCastTimer = 0;
     }
@@ -2464,9 +2489,8 @@ export class RuneslingerGame implements IGameInstance {
       ctx.restore();
     }
 
-    // 2. Pre-Baked Pixel-Art Floating Islands (1 drawImage per visible island — anti-shimmer filtered on fractional scales!)
-    const worldM = ctx.getTransform();
-    const islandTexelRatio = (worldM.a || 1) / islandScale;
+    // 2. Pre-Baked Pixel-Art Floating Islands (zero DOMMatrix getTransform() allocation!)
+    const islandTexelRatio = (this.camera.lastTotalScale || 1) / islandScale;
     const smoothIslands = Math.abs(islandTexelRatio - Math.round(islandTexelRatio)) > 0.015;
     const islands = this.world.islands;
     for (let i = 0; i < islands.length; i++) {

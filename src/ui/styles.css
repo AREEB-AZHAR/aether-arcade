@@ -887,6 +887,51 @@ html, body, #app {
   color: #fffbeb !important;
 }
 
+/* Primary Brawl-Style Auto-Target SHOOT Button (replaces clunky right aim stick) */
+.touch-btn.shoot-btn {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  background: linear-gradient(155deg, #f59e0b 0%, #dc2626 100%);
+  border: 3px solid #fef3c7;
+  color: #fffbeb;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 8px 22px rgba(220, 38, 38, 0.42);
+}
+
+.touch-btn.shoot-btn .shoot-icon {
+  font-size: 20px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.touch-btn.shoot-btn .shoot-label {
+  font-size: 9.5px;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+}
+
+.touch-btn.shoot-btn.pressed {
+  background: linear-gradient(155deg, #fbbf24 0%, #ef4444 100%);
+  border-color: #ffffff;
+}
+
+.touch-btn.shoot-btn.aiming-manual {
+  background: linear-gradient(155deg, #0ea5e9 0%, #f59e0b 100%);
+  border-color: #bae6fd;
+}
+
+.touch-btn.shoot-btn.locked-on {
+  border-color: #fef08a;
+}
+
+/* Keep Customize HUD & desktop hiding rules synced cleanly with .shoot-btn */
+
 /* Classic 8-Way Arcane-Clockwork D-Pad (reuses moveStick slot & Customize HUD editor) */
 .touch-dpad {
   position: fixed;

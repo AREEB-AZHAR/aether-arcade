@@ -176,6 +176,46 @@ export function resolveAimAssist(
 }
 
 /**
+ * Pure closest-distance target selector for the mobile 1-tap SHOOT button.
+ * Returns normalized aim vector pointing straight at the nearest candidate (or null if empty).
+ */
+export function findNearestTarget(
+  px: number,
+  py: number,
+  candidates: readonly AimCandidate[],
+  maxRange = Infinity
+): AimAssistResult | null {
+  let best: AimCandidate | null = null;
+  let bestDistSq = Number.isFinite(maxRange) ? maxRange * maxRange : Infinity;
+  let bestDx = 0;
+  let bestDy = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    const dx = c.x - px;
+    const dy = c.y - py;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      best = c;
+      bestDx = dx;
+      bestDy = dy;
+    }
+  }
+
+  if (!best) return null;
+  const dist = Math.sqrt(bestDistSq);
+  if (dist < 1e-3) {
+    return { aimX: 1, aimY: 0, lockedTarget: best };
+  }
+  return {
+    aimX: bestDx / dist,
+    aimY: bestDy / dist,
+    lockedTarget: best,
+  };
+}
+
+/**
  * Draws a crisp, zero-blur animated corner-bracket target-lock reticle + center pip
  * around the auto-locked enemy.
  */

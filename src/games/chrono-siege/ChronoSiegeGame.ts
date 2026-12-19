@@ -11,6 +11,7 @@ import {
 } from '../../engine/CombatJuice';
 import {
   drawTargetLockReticle,
+  findNearestTarget,
   isEnemyEngageable,
   resolveAimAssist,
   type AimCandidate,
@@ -147,6 +148,12 @@ const AIM_ASSIST_CONE_RAD = (22 * Math.PI) / 180;
 const MELEE_WINDUP_SEC = 0.38;
 const RAIDER_STRIKE_SEC = 0.18;
 const BULWARK_STRIKE_SEC = 0.22;
+const SIEGE_STATIC_BOUNDS: VisibleBounds = {
+  minX: -1180,
+  maxX: 1180,
+  minY: -1080,
+  maxY: 510,
+};
 const PLATEAU_RECTS: readonly Rect[] = [
   { x: -1160, y: -280, w: 2320, h: 750 }, // Main East-West Valley Wing
   { x: -440, y: -1060, w: 880, h: 780 }, // North Causeway & Keep Plateau
@@ -256,8 +263,13 @@ export class ChronoSiegeGame implements IGameInstance {
   private lastMiniPy = -99999;
   private simTick = 0;
   private yankCritReady = false;
-  private staticChunks = new StaticChunkCache(512, 8);
+  private staticChunks = new StaticChunkCache(512, 24);
   private staticAtlasBaked = false;
+  private touchShootHeld = false;
+  private touchShootDragged = false;
+  private touchShootFired = false;
+  private chunkBoundsScratch: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private chunkTransformScratch = { totalScale: 1, tx: 0, ty: 0 };
 
   // Reusable zero-GC scratch containers for 60 FPS hot loops
   private tightBoundsScratch: VisibleBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
@@ -426,6 +438,9 @@ export class ChronoSiegeGame implements IGameInstance {
     this.touchCleanups.length = 0;
     this.touchRollBtn = null;
     this.touchYankBtn = null;
+    this.touchShootHeld = false;
+    this.touchShootDragged = false;
+    this.touchShootFired = false;
     this.lastYankHighlight = 'idle';
   }
 
@@ -443,13 +458,13 @@ export class ChronoSiegeGame implements IGameInstance {
     const moveMarkup = createMoveControlMarkup(desiredStyle, 'cs-touch-move', 'moveStick');
     this.gctx.touchRoot.innerHTML = `
       ${moveMarkup}
-      <div id="cs-t-aim" data-control-id="aimStick" class="touch-stick aim-stick"><div class="stick-knob"></div></div>
+      <button id="cs-t-shoot" data-control-id="aimStick" class="touch-btn round shoot-btn" aria-label="Shoot Nearest Enemy"><span class="shoot-icon">◎</span><span class="shoot-label">SHOOT</span></button>
       <button id="cs-t-yank" data-control-id="yank" class="touch-btn round" style="background:linear-gradient(135deg,#d97706,#f59e0b);color:#090d16;border-color:#fef3c7;">YANK</button>
       <button id="cs-t-roll" data-control-id="roll" class="touch-btn round" style="background:linear-gradient(135deg,#059669,#10b981);border-color:#a7f3d0;">ROLL</button>
       <button id="cs-t-trap" data-control-id="trap" class="touch-btn round" style="border-color:#34d399;">TRAP</button>
     `;
     const moveControl = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-touch-move');
-    const aimStick = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-aim');
+    const shootBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-shoot');
     const yankBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-yank');
     const rollBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-roll');
     const trapBtn = this.gctx.touchRoot.querySelector<HTMLElement>('#cs-t-trap');
@@ -464,12 +479,44 @@ export class ChronoSiegeGame implements IGameInstance {
           : this.input.bindVirtualStick(moveControl, 'move')
       );
     }
-    if (aimStick) {
+    if (shootBtn) {
       this.touchCleanups.push(
-        this.input.bindVirtualStick(aimStick, 'aim', () => {
-          if (this.started && !this.over && !this.loop.isPaused() && this.bolt.state === 'LOADED') {
-            this.fireBolt();
-          }
+        this.input.bindShootButton(shootBtn, {
+          onPress: () => {
+            if (!this.started || this.over || this.loop.isPaused()) return;
+            this.touchShootHeld = true;
+            this.touchShootDragged = false;
+            this.touchShootFired = false;
+            if (this.bolt.state === 'LOADED') {
+              const tightBounds = this.getTightVisibleBounds(this.tightBoundsScratch);
+              this.aimAtNearestEnemy(tightBounds);
+              this.fireBolt();
+              this.touchShootFired = true;
+            } else if (this.bolt.state === 'PINNED' && this.bolt.pinnedTime > 0.16) {
+              this.recallBolt();
+              this.touchShootFired = true;
+            }
+          },
+          onDragStart: () => {
+            this.touchShootDragged = true;
+          },
+          onRelease: () => {
+            if (
+              this.touchShootDragged &&
+              !this.touchShootFired &&
+              this.started &&
+              !this.over &&
+              !this.loop.isPaused() &&
+              this.bolt.state === 'LOADED'
+            ) {
+              const tightBounds = this.getTightVisibleBounds(this.tightBoundsScratch);
+              this.updateAiming(tightBounds);
+              this.fireBolt();
+            }
+            this.touchShootHeld = false;
+            this.touchShootDragged = false;
+            this.touchShootFired = false;
+          },
         })
       );
     }
@@ -1208,6 +1255,45 @@ export class ChronoSiegeGame implements IGameInstance {
       c.radius = radius;
     }
     this.aimCandidatesScratch.push(c);
+  }
+
+  /** Pure nearest-enemy auto-lock for the instant 1-tap mobile SHOOT button. */
+  private aimAtNearestEnemy(tightBounds: VisibleBounds): void {
+    const p = this.player;
+    const candidates = this.aimCandidatesScratch;
+    candidates.length = 0;
+
+    for (let i = 0; i < this.world.enemies.length; i++) {
+      const e = this.world.enemies[i];
+      if (!isEnemyEngageable(p.x, p.y, e.x, e.y, e.detectRange, e.alerted, tightBounds)) continue;
+      this.pushAimCandidate(e.x, e.y, 1, e.r);
+    }
+    if (candidates.length === 0) {
+      for (let i = 0; i < this.world.barrels.length; i++) {
+        const br = this.world.barrels[i];
+        if (!this.isInsideBounds(br.x, br.y, tightBounds)) continue;
+        this.pushAimCandidate(br.x, br.y, 0.5, br.r);
+      }
+    }
+
+    const nearest = findNearestTarget(p.x, p.y, candidates, MAX_BOLT_FLIGHT_DIST);
+    if (nearest) {
+      p.aimX = nearest.aimX;
+      p.aimY = nearest.aimY;
+      this.lockedTargetScratch.x = nearest.lockedTarget!.x;
+      this.lockedTargetScratch.y = nearest.lockedTarget!.y;
+      this.lockedTargetScratch.priority = nearest.lockedTarget!.priority ?? 1;
+      this.lockedTargetScratch.radius = nearest.lockedTarget!.radius ?? 18;
+      this.lockedTarget = this.lockedTargetScratch;
+    } else {
+      const mv = this.input.touch;
+      const mLen = Math.hypot(mv.moveX, mv.moveY);
+      if (mLen > 0.2) {
+        p.aimX = mv.moveX / mLen;
+        p.aimY = mv.moveY / mLen;
+      }
+      this.lockedTarget = null;
+    }
   }
 
   private updateAiming(tightBounds: VisibleBounds): void {
@@ -2316,14 +2402,16 @@ export class ChronoSiegeGame implements IGameInstance {
       ctx.fill();
       ctx.restore();
 
-      // Compact inward-offset label so text stays well inside the viewport
-      const lx = Math.round(ix - (dx / len) * 26);
-      const ly = Math.round(iy - (dy / len) * 18);
-      const tag = op.id === 0 ? 'WEST' : op.id === 1 ? 'EAST' : 'KEEP';
-      ctx.fillStyle = 'rgba(6, 13, 10, 0.82)';
-      ctx.fillRect(lx - 20, ly - 7, 40, 14);
-      ctx.fillStyle = '#fde68a';
-      ctx.fillText(tag, lx, ly + 0.5);
+      // Compact inward-offset label (skipped on mobile 'low' tier to avoid per-frame fillText)
+      if (performanceProfile.getTier() !== 'low') {
+        const lx = Math.round(ix - (dx / len) * 26);
+        const ly = Math.round(iy - (dy / len) * 18);
+        const tag = op.id === 0 ? 'WEST' : op.id === 1 ? 'EAST' : 'KEEP';
+        ctx.fillStyle = 'rgba(6, 13, 10, 0.82)';
+        ctx.fillRect(lx - 20, ly - 7, 40, 14);
+        ctx.fillStyle = '#fde68a';
+        ctx.fillText(tag, lx, ly + 0.5);
+      }
     }
 
     ctx.restore();
@@ -2454,22 +2542,38 @@ export class ChronoSiegeGame implements IGameInstance {
     // Batch nearest-neighbor pixel-art state once across the entire world tile/sprite pass
     ctx.imageSmoothingEnabled = false;
 
-    const rawBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 96, renderAlpha);
+    const rawBounds = this.camera.getVisibleBounds(this.viewW, this.viewH, 0, renderAlpha);
+    const chunkBounds = this.chunkBoundsScratch;
+    chunkBounds.minX = rawBounds.minX;
+    chunkBounds.maxX = rawBounds.maxX;
+    chunkBounds.minY = rawBounds.minY;
+    chunkBounds.maxY = rawBounds.maxY;
     const bounds = this.renderBoundsScratch;
-    bounds.minX = rawBounds.minX;
-    bounds.maxX = rawBounds.maxX;
-    bounds.minY = rawBounds.minY;
-    bounds.maxY = rawBounds.maxY;
+    bounds.minX = rawBounds.minX - 96;
+    bounds.maxX = rawBounds.maxX + 96;
+    bounds.minY = rawBounds.minY - 96;
+    bounds.maxY = rawBounds.maxY + 96;
 
     if (!this.staticAtlasBaked && worldArt.isAtlasReady('siege')) {
       this.staticChunks.clear();
       this.staticAtlasBaked = true;
     }
 
-    // 1-4 & 8. Pre-Baked Static World Chunks (2-4 fast drawImage blits — zero per-frame CanvasPattern or ctx.clip!)
-    this.staticChunks.drawVisible(ctx, bounds, (octx, cb) => this.bakeStaticChunk(octx, cb));
+    const chunkTf = this.chunkTransformScratch;
+    chunkTf.totalScale = this.camera.lastTotalScale;
+    chunkTf.tx = this.camera.lastTx;
+    chunkTf.ty = this.camera.lastTy;
 
-    // Dynamic Outpost Liberation Ring (flat stroke, zero ctx.clip & zero dashed arc on 'low' tier)
+    // 1-4 & 8. Pre-Baked Static World Chunks (zero thrashing, zero DOMMatrix, zero off-map allocations!)
+    this.staticChunks.drawVisible(
+      ctx,
+      chunkBounds,
+      (octx, cb) => this.bakeStaticChunk(octx, cb),
+      chunkTf,
+      SIEGE_STATIC_BOUNDS
+    );
+
+    // Dynamic Outpost Liberation Ring (flat stroke on 'low' tier to eliminate huge alpha-circle overdraw)
     for (const op of this.world.outposts) {
       if (
         op.x + op.radius + 16 < bounds.minX ||
@@ -2481,8 +2585,10 @@ export class ChronoSiegeGame implements IGameInstance {
       }
       ctx.beginPath();
       ctx.arc(op.x, op.y, op.radius, 0, Math.PI * 2);
-      ctx.fillStyle = op.liberated ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.08)';
-      ctx.fill();
+      if (!lowPerf) {
+        ctx.fillStyle = op.liberated ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.08)';
+        ctx.fill();
+      }
       ctx.strokeStyle = op.liberated ? 'rgba(52, 211, 153, 0.72)' : 'rgba(245, 158, 11, 0.48)';
       ctx.lineWidth = 3;
       if (!lowPerf) ctx.setLineDash([12, 8]);
