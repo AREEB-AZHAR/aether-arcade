@@ -185,7 +185,7 @@ aether-arcade/
 ├── src/
 │   ├── version.ts                             # App release version constant (v1.6.3)
 │   ├── firebase/
-│   │   ├── firebaseConfig.ts                  # Firebase Web SDK config + VITE_FIREBASE_* env overrides
+│   │   ├── firebaseConfig.ts                  # Firebase Web SDK config (reads VITE_FIREBASE_* env only)
 │   │   └── LeaderboardService.ts              # Anonymous Auth, Firestore standings, rank count & cache
 │   ├── engine/                                # Shared reusable AetherEngine
 │   │   ├── types.ts                           # IGameInstance, GameMetadata & GameContext primitives
@@ -278,7 +278,7 @@ npm run build:world-art
 node scripts/build-victory-banner.mjs
 ```
 
-> **Live Hosting & Firebase Configuration:** The production web build is deployed to **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** (Firebase project `gravipop-mobile`, hosting site `aether-arcade-realms`). Both the web build and the Android APK share the same Cloud Firestore leaderboard via `src/firebase/firebaseConfig.ts` (optional `VITE_FIREBASE_*` environment variables can override the defaults for staging projects).
+> **Live Hosting & Firebase Configuration:** The production web build is deployed to **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** (Firebase project `gravipop-mobile`, hosting site `aether-arcade-realms`). Copy `.env.example` to `.env.local` and fill in your `VITE_FIREBASE_*` keys before building (`.env.local` is gitignored so no API keys are committed to Git). When unset, the app runs safely in offline local-cache mode.
 
 ### 3. Run / Build on Windows Desktop (Tauri v2)
 ```bash

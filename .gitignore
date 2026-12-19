@@ -13,4 +13,7 @@ android/local.properties
 *.apk
 .firebase/
 firebase-debug*.log
-
+.env
+.env.local
+.env.*.local
+!.env.example

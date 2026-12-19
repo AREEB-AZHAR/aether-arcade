@@ -1,8 +1,9 @@
 /**
  * Firebase Web SDK configuration for Aether Arcade (Cloud Firestore Leaderboards + Anonymous Auth).
- * Supports build-time VITE_FIREBASE_* environment overrides or direct values below.
- * When placeholder values remain, isFirebaseConfigured() returns false so local/offline builds
- * run cleanly with zero console errors or unhandled rejections.
+ * Loaded strictly from build-time VITE_FIREBASE_* environment variables (see .env.example).
+ * Never hardcode API keys or project credentials in source control.
+ * When unset or left as placeholders, isFirebaseConfigured() returns false so local/offline
+ * builds run cleanly with zero console errors or unhandled rejections.
  */
 
 export interface FirebaseWebConfig {
@@ -19,12 +20,12 @@ const env = (import.meta as ImportMeta & { env?: Record<string, string | undefin
 
 export const firebaseConfig: FirebaseWebConfig = {
   apiKey: env.VITE_FIREBASE_API_KEY ?? '',
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || 'gravipop-mobile.firebaseapp.com',
-  projectId: env.VITE_FIREBASE_PROJECT_ID || 'gravipop-mobile',
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || 'gravipop-mobile.firebasestorage.app',
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || '763464770635',
-  appId: env.VITE_FIREBASE_APP_ID || '1:763464770635:web:47459956d2e62cbdc559ce',
-  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID || 'G-E4HXD17PTY',
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN ?? '',
+  projectId: env.VITE_FIREBASE_PROJECT_ID ?? '',
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET ?? '',
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID ?? '',
+  appId: env.VITE_FIREBASE_APP_ID ?? '',
+  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID || undefined,
 };
 
 function isValidField(val: string | undefined): boolean {
