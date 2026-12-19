@@ -214,8 +214,7 @@ export const RUNESLINGER_META: GameMetadata = {
   heroRole: 'Oathbound Arcanist',
   accentColor: '#38bdf8',
   secondaryColor: '#f97316',
-  description:
-    'Traverse floating sky-islands across radiant light-bridges. Forge 3-slot elemental spells mid-fight in Chrono-Forge bullet-time and slay the Arch-Runesmith.',
+  description: 'Shatter 3 outer shrines and defeat the Arch-Runesmith.',
   highlights: ['3-Slot Spell Forge', 'Bullet-Time Swap', 'Procedural Isles'],
   controls: [
     { keys: 'W A S D', action: 'Strafe across floating islands' },

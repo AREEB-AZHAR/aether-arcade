@@ -84,15 +84,11 @@ export function renderMenuScreen(root: HTMLElement, cb: MenuScreenCallbacks): ()
                     </div>
                     <div class="card-body">
                       <h2 class="card-title">${m.title}</h2>
-                      <div class="card-hero-tag">${m.heroName} &bull; ${m.heroRole}</div>
                       <p class="card-desc">${m.description}</p>
-                      <div class="card-tags">
-                        ${m.highlights.map((h) => `<span class="mini-tag">${h}</span>`).join('')}
-                      </div>
                       <div class="card-footer">
                         <a class="btn btn-accent btn-play" href="${m.pageUrl}" data-play-id="${m.id}" style="text-decoration:none;">
                           <span>▶</span>
-                          <span>Play Now</span>
+                          <span>Play</span>
                         </a>
                       </div>
                     </div>

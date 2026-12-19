@@ -137,8 +137,7 @@ export const AETHER_CLOCK_META: GameMetadata = {
   heroRole: 'Chrono-Dragoon',
   accentColor: '#fbbf24',
   secondaryColor: '#c084fc',
-  description:
-    'Explore a collapsing clockwork cathedral in 120 seconds. Master instant 8-way dashes, flintlock recoil-jumps, and rapier parries to unlock permanent traversal Seals across loops.',
+  description: 'Claim the Apex Chrono-Seal before the 120s clock ends.',
   highlights: ['Instant 8-Way Dash', 'Rapier Orb Parry', '5 Interconnected Wings'],
   controls: [
     { keys: 'A D / Left-Right', action: 'Run & steer aerial momentum' },

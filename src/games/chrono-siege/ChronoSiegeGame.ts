@@ -192,8 +192,7 @@ export const CHRONO_SIEGE_META: GameMetadata = {
   heroRole: 'Valley Tether-Warden',
   accentColor: '#34d399',
   secondaryColor: '#fbbf24',
-  description:
-    'Wield a single enchanted Tether-Crossbow across a besieged valley. Pin your bolt behind shielded knights, roll to flank, and yank it back for devastating backstabs.',
+  description: 'Liberate 3 valley outposts and defeat the Siege Golem.',
   highlights: ['Single-Bolt Tether', '1.5x Backstab Yank', 'Outpost Blueprints'],
   controls: [
     { keys: 'W A S D', action: 'Navigate valley roads & ruin cover' },

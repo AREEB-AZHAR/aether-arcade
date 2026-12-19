@@ -2,7 +2,7 @@
 
 **One unified codebase. One reusable game engine (`AetherEngine`). Three handcrafted realms playable across Web, Windows, and Android — with live global speedrun leaderboards powered by Firebase.**
 
-**Play Live on Firebase Hosting:** **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** · **Current Release:** `v1.6.2`
+**Play Live on Firebase Hosting:** **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)** · **Current Release:** `v1.6.3`
 
 ![Aether Arcade Minimalist Home Screen](docs/screenshots/home-screen.png)
 
@@ -10,7 +10,11 @@
 
 ## Overview & How It Runs
 
-**Aether Arcade** (`v1.6.2`) powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher hosted live at **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)**. Each realm runs on its own dedicated HTML page with a full-bleed gameplay loading screen, pre-baked zero-thrash static world chunk caching & single-pass pixel-art parallax, animated pixel-art hero & enemy tilesets, wall-clock accurate stage timers, 60Hz/90Hz/120Hz interpolated camera & hero rendering, instant 1-tap auto-target mobile `SHOOT` controls, visceral combat juice, sculpted UI controls, platform-aware desktop + mobile inputs, a two-phase slow-motion Victory & FLIP rank-up celebration, and real-time Cloud Firestore leaderboards shared across Web and Android.
+**Aether Arcade** (`v1.6.3`) powers three action games from the [Master Game Design & 3D Technical Architecture Bible](docs/GAME_DESIGN_BIBLE.md) inside a multi-page launcher hosted live at **[https://aether-arcade-realms.web.app](https://aether-arcade-realms.web.app)**. Each realm runs on its own dedicated HTML page with a full-bleed gameplay loading screen, compact horizontal Realm Selection cards with short objectives, pre-baked zero-thrash static world chunk caching & single-pass pixel-art parallax, animated pixel-art hero & enemy tilesets, wall-clock accurate stage timers, 60Hz/90Hz/120Hz interpolated camera & hero rendering, instant 1-tap auto-target mobile `SHOOT` controls, visceral combat juice, sculpted UI controls, platform-aware desktop + mobile inputs, a two-phase slow-motion Victory & FLIP rank-up celebration, and real-time Cloud Firestore leaderboards shared across Web and Android.
+
+### Compact Horizontal Realm Selection Cards (`v1.6.3`)
+- **Single-Row Horizontal Card Strip (`MenuScreen.ts`, `styles.css`)** — Redesigned the Realm Selection grid into small, side-by-side horizontal cards that fit all three games above the fold on both `1280×720` desktop and `844×390` mobile landscape with zero vertical scrolling.
+- **Short Objectives & Zero Tag Clutter (`RuneslingerGame.ts`, `AetherClockGame.ts`, `ChronoSiegeGame.ts`)** — Removed all feature-tag chips (e.g., *3-Slot Spell Forge*, *Bullet-Time Swap*, *Instant 8-Way Dash*) and replaced long paragraphs with crisp 1-line objectives (`versionCode 6` / `versionName "1.6.3"`).
 
 ### Zero-Thrash Mobile 60 FPS Fix & Instant Auto-Target `SHOOT` Button (`v1.6.2`)
 - **Static Chunk Cache LRU Thrashing Eliminated (`StaticChunkCache.ts`, `ChronoSiegeGame.ts`, `AetherClockGame.ts`)** — Raised `maxChunks` from `8` → `24` with a dynamic `effectiveMax = Math.max(maxChunks, visibleCount + 6)` safety floor, canvas recycling pool, tight `padding = 0` bounds, and `worldBounds` culling so off-map chunks allocate 0 bytes and mobile landscape viewports stop re-baking chunks every frame.
@@ -179,7 +183,7 @@ aether-arcade/
 │   ├── build-world-art.mjs                    # Reproducible pixel-art parallax & tile atlas compiler
 │   └── build-victory-banner.mjs               # Reproducible pixel-art CONQUERED crest generator
 ├── src/
-│   ├── version.ts                             # App release version constant (v1.6.2)
+│   ├── version.ts                             # App release version constant (v1.6.3)
 │   ├── firebase/
 │   │   ├── firebaseConfig.ts                  # Firebase Web SDK config + VITE_FIREBASE_* env overrides
 │   │   └── LeaderboardService.ts              # Anonymous Auth, Firestore standings, rank count & cache
